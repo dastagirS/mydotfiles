@@ -28,6 +28,7 @@
 !/.config/kitty/current-theme.conf
 !/.config/nvim/
 !/.config/opencode/
+/.config/opencode/AGENTS.md
 !/.config/starship/
 !/.config/starship.toml
 
@@ -61,7 +62,6 @@
 !/.pi/agent/
 /.pi/agent/*
 !/.pi/agent/AGENTS.md
-!/.pi/agent/SYSTEM.md
 !/.pi/agent/cloak.json
 !/.pi/agent/extensions/
 !/.pi/agent/prompts/
