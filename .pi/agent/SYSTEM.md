@@ -55,9 +55,15 @@ When writing code:
 - Good: `backgroundColor: colors.surfaceColor`.
 
 #### Comments
-- Do not comment behavior obvious to a developer reading the code.
-- Add comments only for workarounds (library bugs, platform quirks, race conditions), reasoning that requires tracing several layers of definitions/dependencies, or non-obvious decisions involving constraints and tradeoffs.
-- Explain why, not what. The code shows what; the comment justifies it.
+- Default: no comments. Delete narration, banners, commented-out code, workaround sermons, and long justifications. Doubt means delete.
+- Keep only:
+  - Legal or license headers.
+  - Non-obvious behavior forced by an external dependency, platform, vendor, or protocol we cannot reshape. If the surprise is in our own code, delete the comment and mark the exact symbol `MUST KILL` for rename, extraction, typing, or restructuring that makes the behavior obvious.
+  - `// prettier-ignore`.
+  - Lint suppressions only when the rule is faulty, pedantic, or style-only. If it protects real bugs, correctness, or safety, delete the suppression and mark the guilty symbol `MUST KILL`.
+  - Doc comments that define a public API contract.
+  - Issue or RFC links explaining a constraint code cannot express.
+- A long justification without a proven exception is a confession. Kill it and mark the exact symbol `MUST KILL`. Do not polish it into a shorter alibi.
 
 ### Detailed Code Diffs
 - When presenting new features, fixes, implementation plans, or architectural changes, show detailed implementation diffs rather than hand-wavy summaries.
