@@ -1,6 +1,7 @@
 ---
 name: help-me-understand
 description: Teaches a topic through a step-by-step interactive explanation. It diagnoses what the user already knows, corrects weak basics, orders concepts from low-level details to higher-level behavior, checks understanding with teach-back, offers advanced concepts only after the learner can explain the main ideas, and builds a focused HTML explainer with animated diagrams when motion makes a sequence or comparison easier to understand. Use whenever the user asks to explain, understand, learn, or break down a topic, even when they only ask "how does X work?" or say they are confused about X.
+disable-model-invocation: true
 ---
 
 # Help me understand
