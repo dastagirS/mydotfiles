@@ -39,7 +39,7 @@ try {
       },
       resourceLoaderOptions: {
         extensionFactories: builtInExtensions,
-        additionalExtensionPaths: [configuration.extensionPath, ...(configuration.ticketBinding ? [configuration.ticketExtensionPath] : [])],
+        additionalExtensionPaths: [configuration.extensionPath],
         appendSystemPromptOverride: base => [...base, workerInstructions(configuration)],
         skillsOverride: base => ({ ...base, skills: base.skills.filter(skill => skill.name !== 'subagent') }),
       },
@@ -47,7 +47,6 @@ try {
     if (!settingsManager.isProjectTrusted()) throw new Error('Worker project is not trusted. Trust it explicitly in Pi before delegating; the board never auto-trusts repositories.');
     const failures = services.resourceLoader.getExtensions().errors;
     if (failures.some(failure => failure.path === configuration.extensionPath)) throw new Error('Worker reporting extension could not load');
-    if (configuration.ticketBinding && failures.some(failure => failure.path === configuration.ticketExtensionPath)) throw new Error('Worker ticket extension could not load');
     if (services.diagnostics.length || failures.length) {
       process.stderr.write('Normal Pi resources reported startup diagnostics; inspect configured packages and project trust.\n');
     }
@@ -91,7 +90,6 @@ try {
   const safeReasons = new Set([
     'Worker project is not trusted. Trust it explicitly in Pi before delegating; the board never auto-trusts repositories.',
     'Worker reporting extension could not load',
-    'Worker ticket extension could not load',
     'Configured worker model could not be selected',
     'Installed Pi SDK lacks model scope resolution',
   ]);

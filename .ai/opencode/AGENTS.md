@@ -18,7 +18,7 @@ Personal OpenCode configuration. Shared coding and communication rules are gener
 - Perform routine code review, blast-radius assessment and complexity review directly in the current session. Do not delegate code review.
 - Any other delegation requires explicit user agreement on its task, scope and model. Availability of a bundled agent is not authorization to invoke it.
 - The four custom subagent profiles are disabled as `.md.bak`. This does not remove OpenCode's bundled agents or terminate running sessions.
-- Pi's managed `subagent`/message-board and `docket` skills are not active here: their Pi tools have not been integrated. Do not substitute OpenCode's native subagent tool for the Pi RPC protocol or invent missing tools.
+- Pi's managed `subagent`/message-board skill is not active here: its Pi tools have not been integrated. Do not substitute OpenCode's native subagent tool for the Pi RPC protocol or invent missing tools.
 - Load skills through OpenCode's available skill tool using the directory ID, for example `skill({ id: 'code-reviewer' })`. Display names can differ: `code-reviewer` displays as `code-review`.
 - Use only tools actually available in this OpenCode session. Pi extensions, shortcuts, prompt commands and secret-cloaking behavior are not implicitly installed by copying Markdown.
 - Prompts in `prompts/` are reference files only. Copying shared skills does not register new commands. Remaining command wrappers are managed separately from the shared skill set.

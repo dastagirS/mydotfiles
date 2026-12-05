@@ -28,7 +28,7 @@ Bounds: last 20,000 branch entries, all candidate prompts/replies within the bra
 
 ```sh
 node --test agent/extensions/replies/*.test.ts
-node --test agent/extensions/docket/*.test.mjs agent/extensions/message-board/*.test.mjs agent/extensions/god/tests.test.mjs
+node --test agent/extensions/message-board/*.test.mjs agent/extensions/god/tests.test.mjs
 ```
 
 Tests use the installed SDK (`PI_PACKAGE_ROOT` can override its default global npm location) and existing `python3`. The actual-CLI check creates an isolated offline home/config/session/PTY with no inherited credentials or model prompt. An oversized historical message proves quiet clipping; keyboard/mouse navigation, compacted history, editor focus and native reload are exercised while the actual session file stays byte-identical. A fixture-only widget records editor readiness, direct-viewport layout and overlay presence; it is never installed in the live profile. This is not universal terminal/provider/extension or accessibility certification.

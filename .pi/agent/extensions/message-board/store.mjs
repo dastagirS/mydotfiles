@@ -242,8 +242,7 @@ export class BoardStore {
       AND events.revision=jobs.revision ORDER BY sequence LIMIT ?`).all(this.limits.decisions)
       .map(row => ({ ...row, summary: row.summary.slice(0, this.limits.status_text), summaryTruncated: row.summary.length > this.limits.status_text }));
     const jobs = this.jobs().map(({ definition, ...job }) => ({ ...job,
-      cwdPreview: definition.cwd.slice(0, this.limits.status_text), taskPreview: definition.task.slice(0, this.limits.status_text),
-      ...(definition.ticketBinding ? { ticketId: definition.ticketBinding.ticketId, projectUrl: definition.ticketBinding.projectUrl } : {}) }));
+      cwdPreview: definition.cwd.slice(0, this.limits.status_text), taskPreview: definition.task.slice(0, this.limits.status_text) }));
     return { jobs, unresolved, ...this.availability() };
   }
   retry() {

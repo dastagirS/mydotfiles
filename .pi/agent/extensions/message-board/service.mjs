@@ -6,8 +6,6 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { BoardStore } from './store.mjs';
-import { freezeTicket, referenceFor } from '../docket/core.mjs';
-import { withStore } from '../docket/store.mjs';
 import { LIMITS, STARTUP_ERROR_TYPES, STARTUP_PHASES, WORKER_MARKER, assignment, digest, identifier, readJson, report, taskPrompt, text, workerInstructions, writePrivate } from './protocol.mjs';
 
 const boardPath = process.argv[2];
@@ -38,7 +36,6 @@ function runtimeEvent(jobId, kind, summary, payload = {}, eventId) {
   notify();
   return result;
 }
-if (store.jobs().some(job => job.definition.ticketBinding)) withStore(configuration.agentDir, tickets => tickets.interruptBoard(boardPath));
 for (const job of store.recover()) {
   store.updateJob(job.id, { state: 'interrupted' });
   runtimeEvent(job.id, 'interrupted', 'Coordinator restarted; previous RPC control was lost. Work was not automatically replayed.', {}, 'recovery-' + job.id + '-' + job.revision);
@@ -120,7 +117,6 @@ function launch(job, token) {
     jobId: job.id, parentId: configuration.parentId, cwd: job.definition.cwd,
     agentDir: configuration.agentDir, packageRoot: configuration.packageRoot,
     extensionPath, url: 'http://127.0.0.1:' + server.address().port, token,
-    ...(job.definition.ticketBinding ? { ticketBinding: job.definition.ticketBinding, ticketExtensionPath: join(dirname(extensionPath), '../docket/index.ts') } : {}),
     provider: job.definition.provider, model: job.definition.model, thinking: job.definition.thinking,
     sessionDir: join(path, 'sessions'), umask: configuration.umask,
   };
@@ -161,10 +157,6 @@ function launch(job, token) {
     clearTimeout(deadline);
     lifetimes.delete(deadline);
     workers.delete(job.id);
-    if (job.definition.ticketBinding) {
-      try { withStore(configuration.agentDir, tickets => tickets.closeBinding(job.id)); }
-      catch { stop(1); }
-    }
     try {
       const state = worker.cancelled ? 'cancelled' : 'exited';
       store.updateJob(job.id, { state });
@@ -228,7 +220,7 @@ async function command(actor, body) {
     return { ...result, delivery: 'durably_queued', parentId: configuration.parentId };
   }
   lastParentMs = Date.now();
-  if (body.action === 'status') return { ...store.status(), parentId: configuration.parentId, cwd: configuration.cwd, ticketBindingVersion: 1 };
+  if (body.action === 'status') return { ...store.status(), parentId: configuration.parentId, cwd: configuration.cwd };
   if (body.action === 'claim') {
     if (!consumer || consumer.id !== body.consumer) throw new Error('Attach a parent consumer before claiming');
     return { events: store.claim(body.consumer) };
@@ -249,7 +241,6 @@ async function command(actor, body) {
   let result;
   if (body.action === 'delegate') {
     const definition = assignment(body);
-    if (definition.ticketId !== undefined) definition.ticketBinding = freezeTicket(configuration.agentDir, configuration.cwd, definition.cwd, configuration.parentId, definition.ticketId);
     const taskKey = body.taskKey === undefined ? digest(JSON.stringify(definition)) : identifier(body.taskKey);
     const existing = store.findTask(taskKey);
     if (existing) {
@@ -264,16 +255,11 @@ async function command(actor, body) {
     const job = store.createJob(definition, token, taskKey);
     result = { accepted: true, jobId: job.id, revision: job.revision, cwd: definition.cwd };
     try {
-      if (definition.ticketBinding) withStore(configuration.agentDir, tickets => tickets.bind(definition.ticketBinding, boardPath, job.id));
       store.remember(body.commandId, fingerprint, result);
       launch(job, token);
       notify();
     }
     catch {
-      if (definition.ticketBinding) {
-        if (workers.has(job.id)) cancelOrStop(job.id, 'Ticket worker startup failed');
-        else withStore(configuration.agentDir, tickets => tickets.closeBinding(job.id));
-      }
       store.updateJob(job.id, { state: 'error' });
       runtimeEvent(job.id, 'failed', 'Worker startup failed; inspect board status. No automatic re-launch.');
     }
@@ -296,10 +282,6 @@ async function command(actor, body) {
     const worker = workers.get(body.jobId);
     if (!worker || worker.cancelled || job?.state !== 'idle') throw new Error('Wait for the worker idle state before assigning a new task');
     const definition = assignment(body, job.definition);
-    if (definition.ticketBinding) {
-      if (referenceFor(definition.cwd).projectUrl !== definition.ticketBinding.projectUrl) throw new Error('Worker repo board changed; a new worker is required');
-      withStore(configuration.agentDir, tickets => tickets.current(definition.ticketBinding, job.id));
-    }
     const next = store.updateJob(job.id, { definition, revision: job.revision + 1, state: 'working', stage: 'assigned' });
     result = { accepted: true, jobId: job.id, revision: next.revision };
     store.remember(body.commandId, fingerprint, result);

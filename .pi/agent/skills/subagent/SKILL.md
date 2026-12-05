@@ -29,7 +29,6 @@ Use `action: "delegate"` with:
 - `acceptance`: observable checks the worker must run or report as blocked.
 - Optional `provider`, `model`, and `thinking`; otherwise the current parent selection is used.
 - Optional stable `taskKey`. Identical normalized assignments otherwise reuse their existing handle, including across fresh tool-call IDs. A distinct key means an intentionally separate attempt, not an automatic retry.
-- For Docket work, first claim the explicitly requested ticket with the repo-scoped `docket` tool, then pass its `ticketId` on delegation. The coordinator derives its project from the repo marker, checks this parent's ownership, and freezes the assignment. No automatic pickup or implicit current ticket. See the `docket` skill; non-ticket delegation is unchanged.
 
 Assign disjoint ownership where possible. Passing the same directory does not isolate writes. A skill or scope instruction is not a filesystem lock or sandbox. Use explicit handoffs for shared files and re-read after ownership changes.
 
@@ -50,7 +49,7 @@ Replies are asynchronous. Workers never need to hold a blocking ask open. The se
 
 ## Instruct, cancel, or stop
 
-Use `action: "instruct"` with `jobId`, a new `task`, and appropriate `scope`/`acceptance` only after status says that worker is idle. This creates a new assignment revision in the same worker conversation; its working directory and model settings stay fixed. Questions answered with `respond` do not require a new assignment. An inherited Docket ticket binding cannot be added, removed, or changed by `instruct`; changing tickets requires a new worker. Cancel controlled ticket workers before ownership handoff.
+Use `action: "instruct"` with `jobId`, a new `task`, and appropriate `scope`/`acceptance` only after status says that worker is idle. This creates a new assignment revision in the same worker conversation; its working directory and model settings stay fixed. Questions answered with `respond` do not require a new assignment.
 
 Use `action: "cancel"` with the specific `jobId` to stop a worker, including an idle worker that is no longer needed. Transcripts and board evidence are preserved. Use `action: "stop"` only when intentionally ending this board and all its workers. No workspace is removed by either action.
 

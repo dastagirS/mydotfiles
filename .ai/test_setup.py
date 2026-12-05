@@ -53,11 +53,11 @@ class SharedSetupTests(unittest.TestCase):
             self.assertEqual(content.count("## Review Before Committing\n"), 1)
             self.assertEqual(content.count("## Communication Principles\n"), 1)
 
-    def test_pi_protocols_are_not_exposed_to_opencode(self):
-        for name in ["docket", "subagent"]:
-            self.assertTrue((Path.home() / ".pi/agent/skills" / name / "SKILL.md").is_file())
-            self.assertFalse((CONFIGURATION_ROOT / "shared/skills" / name).exists())
-            self.assertFalse((Path.home() / ".config/opencode/skills" / name).exists())
+    def test_pi_subagent_protocol_is_not_exposed_to_opencode(self):
+        name = "subagent"
+        self.assertTrue((Path.home() / ".pi/agent/skills" / name / "SKILL.md").is_file())
+        self.assertFalse((CONFIGURATION_ROOT / "shared/skills" / name).exists())
+        self.assertFalse((Path.home() / ".config/opencode/skills" / name).exists())
 
     def test_generic_browser_skill_replaces_the_vendored_cli_skill(self):
         self.assertTrue((CONFIGURATION_ROOT / "shared/skills/browser/SKILL.md").is_file())

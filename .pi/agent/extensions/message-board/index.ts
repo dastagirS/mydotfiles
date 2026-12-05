@@ -204,10 +204,6 @@ export default function messageBoard(pi: ExtensionAPI): void {
       return { reconnected: true };
     }
     const active = connection!;
-    if (action === 'delegate' && parameters.ticketId !== undefined) {
-      const status = await request(active, 'status', {}, { signal: ctx.signal });
-      if (status.ticketBindingVersion !== 1) throw new Error('This coordinator predates ticket binding. Finish/cancel its workers and explicitly stop/reinitialize it; no live board was restarted.');
-    }
     const result = await request(active, action, {
       ...parameters, commandId: digest(callId),
       ...(action === 'ack' ? { consumer: consumerId } : {}),
@@ -242,7 +238,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'subagent', label: 'Subagent board',
     ...boardToolRenderers('subagent'),
-    description: 'Parent-only RPC delegation and durable upward message board. The board initializes automatically on first use and report delivery is always live; no init, continue, or pause step. delegate/instruct need task, scope, acceptance. Delegation returns immediately. For Docket work, claim a ticket first and pass its explicit ticketId; workers cannot be retargeted. respond uses eventId and answer; ack uses delivered ids. status inspects state; cancel stops one job, stop stops this board. Never delegate code review. Inspect uncertain outcomes before retrying.',
+    description: 'Parent-only RPC delegation and durable upward message board. The board initializes automatically on first use and report delivery is always live; no init, continue, or pause step. delegate/instruct need task, scope, acceptance. Delegation returns immediately. respond uses eventId and answer; ack uses delivered ids. status inspects state; cancel stops one job, stop stops this board. Never delegate code review. Inspect uncertain outcomes before retrying.',
     exposure: 'model-only',
     parameters: Type.Object({
       action: Type.Union(['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'reconnect', 'cancel', 'stop'].map(value => Type.Literal(value))),
@@ -251,7 +247,6 @@ export default function messageBoard(pi: ExtensionAPI): void {
       scope: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 32 })),
       acceptance: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 32 })),
       taskKey: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-      ticketId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Explicit Docket ticket claimed by this parent; resolved against the pinned repo board. Immutable for the worker.' })),
       jobId: Type.Optional(Type.String({ maxLength: 128 })), eventId: Type.Optional(Type.String({ maxLength: 128 })),
       answer: Type.Optional(Type.String({ minLength: 1, maxLength: LIMITS.task })),
       ids: Type.Optional(Type.Array(Type.String({ maxLength: 128 }), { minItems: 1, maxItems: LIMITS.batch })),
