@@ -1,5 +1,5 @@
 import { htmlToMarkdown, htmlToText, isPoorMarkdownConversion } from "./html.ts";
-import { decodeTextBuffer, parseContentType } from "./network.ts";
+import { decodeTextBuffer, parseContentType, type WebHeaders } from "./network.ts";
 import type { PublicWebClient, PublicWebError } from "./public-web-client.ts";
 import { err, ok, type Result } from "./result.ts";
 import type { PublicHttpUrl, WebFetchFormat, WebToolsSettings } from "./types.ts";
@@ -127,7 +127,7 @@ export function getAcceptHeader(format: WebFetchFormat): string {
 	}
 }
 
-export function createWebFetchHeaders(accept: string, userAgent = OPENCODE_WEBFETCH_DEFAULT_USER_AGENT): Record<string, string> {
+export function createWebFetchHeaders(accept: string, userAgent = OPENCODE_WEBFETCH_DEFAULT_USER_AGENT): WebHeaders {
 	return {
 		"User-Agent": userAgent,
 		Accept: accept,

@@ -17,7 +17,7 @@ import {
 	type WebSearchDetails,
 } from "./tool-output.ts";
 import { parseWebSearchToolParams } from "./websearch-input.ts";
-import type { ParseSearchQueryError, SearchDepth, WebToolsSettings } from "./types.ts";
+import type { ParseSearchQueryError, WebToolsSettings } from "./types.ts";
 
 export { formatSearchResults };
 
@@ -108,11 +108,12 @@ export function createWebSearchTool(composition?: WebSearchToolComposition) {
 			}
 		},
 
-		renderCall(args: { query: string; depth?: SearchDepth; maxResults?: number }, theme: RenderTheme) {
+		renderCall(args: { query: string; depth?: unknown; maxResults?: number }, theme: RenderTheme) {
 			let text = theme.fg("toolTitle", theme.bold("websearch "));
 			text += theme.fg("accent", JSON.stringify(String(args.query)));
-			if (args.depth && args.depth !== "auto") {
-				text += theme.fg("muted", ` (${args.depth})`);
+			const depth = typeof args.depth === "string" ? args.depth : undefined;
+			if (depth && depth !== "auto") {
+				text += theme.fg("muted", ` (${depth})`);
 			}
 			if (args.maxResults) {
 				text += theme.fg("dim", ` limit=${args.maxResults}`);

@@ -3,17 +3,47 @@ import { randomBytes } from 'node:crypto';
 import { openSync, closeSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LIMITS, availability, identifier, readJson, writePrivate } from './protocol.mjs';
+import { LIMITS, availability, identifier, readJson, writePrivate } from './protocol.ts';
+import type { Availability, BoardConfig, BoardConnection, BoardEndpoint, CommandResult } from './types.ts';
 
-function validateConnection(connection) {
-  if (!connection || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(connection.url) ||
-      Number(new URL(connection.url).port) < 1 || Number(new URL(connection.url).port) > 65535 ||
-      typeof connection.token !== 'string' || connection.token.length < 32 || connection.token.length > 256) {
+interface RequestOptions {
+  signal?: AbortSignal;
+}
+
+interface EnsureBoardOptions {
+  agentDir: string;
+  parentId: string;
+  cwd: string;
+  packageRoot: string;
+  environment?: NodeJS.ProcessEnv;
+}
+
+interface EndpointStatus {
+  parentId: string;
+}
+
+interface AvailabilityEvent {
+  type?: string;
+  pending?: number;
+  stalled?: unknown;
+  agents?: unknown;
+}
+
+export interface ConnectedBoard extends BoardConnection {
+  path: string;
+  configuration: BoardConfig;
+}
+
+function validateConnection(connection: unknown): asserts connection is BoardConnection {
+  const candidate = connection as Partial<BoardConnection> | null;
+  if (!candidate || typeof candidate.url !== 'string' || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(candidate.url) ||
+      Number(new URL(candidate.url).port) < 1 || Number(new URL(candidate.url).port) > 65535 ||
+      typeof candidate.token !== 'string' || candidate.token.length < 32 || candidate.token.length > 256) {
     throw new Error('Invalid local board connection');
   }
 }
 
-export async function request(connection, action, payload = {}, options = {}) {
+export async function request<T = CommandResult>(connection: BoardConnection, action: string, payload: object = {}, options: RequestOptions = {}): Promise<T> {
   validateConnection(connection);
   const response = await fetch(connection.url + '/command', {
     method: 'POST', redirect: 'error',
@@ -23,13 +53,13 @@ export async function request(connection, action, payload = {}, options = {}) {
   });
   if (!response.body) throw new Error('Board returned no response');
   const reader = response.body.getReader();
-  const chunks = [];
+  const chunks: Buffer[] = [];
   let count = 0;
   try {
     for (let index = 0; index < LIMITS.response_bytes; index += 1) {
       const part = await reader.read();
       if (part.done) {
-        const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const value = JSON.parse(Buffer.concat(chunks).toString('utf8')) as T & { error?: string };
         if (!response.ok) throw new Error(value.error ?? 'Board request rejected');
         return value;
       }
@@ -41,10 +71,10 @@ export async function request(connection, action, payload = {}, options = {}) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export async function subscribe(connection, signal, onAvailable) {
+export async function subscribe(connection: BoardConnection, signal: AbortSignal, onAvailable: (state: Availability) => void): Promise<void> {
   validateConnection(connection);
-  identifier(connection.consumer);
-  const response = await fetch(connection.url + '/events?consumer=' + encodeURIComponent(connection.consumer), {
+  const consumer = identifier(connection.consumer);
+  const response = await fetch(connection.url + '/events?consumer=' + encodeURIComponent(consumer), {
     headers: { authorization: 'Bearer ' + connection.token }, signal, redirect: 'error',
   });
   if (!response.ok || !response.body) throw new Error('Parent board subscription refused');
@@ -60,10 +90,10 @@ export async function subscribe(connection, signal, onAvailable) {
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
       for (const line of lines) if (line) {
-        const event = JSON.parse(line);
+        const event = JSON.parse(line) as AvailabilityEvent;
         if (event.type === 'available') {
           // A coordinator already running before the upgrade emits availability without a count.
-          const pending = event.pending === undefined ? (await request(connection, 'status', {}, { signal })).pending : event.pending;
+          const pending = event.pending === undefined ? (await request<{ pending: number }>(connection, 'status', {}, { signal })).pending : event.pending;
           onAvailable(availability({ ...event, pending }));
         }
       }
@@ -72,7 +102,7 @@ export async function subscribe(connection, signal, onAvailable) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export async function ensureBoard({ agentDir, parentId, cwd, packageRoot, environment = process.env }) {
+export async function ensureBoard({ agentDir, parentId, cwd, packageRoot, environment = process.env }: EnsureBoardOptions): Promise<ConnectedBoard> {
   identifier(parentId);
   const path = join(agentDir, 'boards', parentId);
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -81,31 +111,31 @@ export async function ensureBoard({ agentDir, parentId, cwd, packageRoot, enviro
     try {
       writeFileSync(configPath, JSON.stringify({ parentId, cwd, agentDir, packageRoot,
         token: randomBytes(32).toString('hex'), umask: process.umask() }), { mode: 0o600, flag: 'wx' });
-    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
-  const configuration = readJson(configPath);
+  const configuration = readJson<BoardConfig>(configPath);
   if (configuration.parentId !== parentId) throw new Error('Board belongs to another parent');
   const endpointPath = join(path, 'endpoint.json');
   if (existsSync(endpointPath)) {
-    const endpoint = readJson(endpointPath);
+    const endpoint = readJson<BoardEndpoint>(endpointPath);
     try {
-      const connection = { ...endpoint, token: configuration.token };
-      const status = await request(connection, 'status');
+      const connection: ConnectedBoard = { ...endpoint, token: configuration.token, path, configuration };
+      const status = await request<EndpointStatus>(connection, 'status');
       if (status.parentId !== parentId) throw new Error('Connected board belongs to another parent');
-      return { ...connection, path, configuration };
+      return connection;
     } catch {
       try { process.kill(endpoint.pid, 0); throw new Error('Existing board process is alive but unreachable; refusing duplicate service'); }
-      catch (error) { if (error.code !== 'ESRCH') throw error; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
     }
   }
   const lockPath = join(path, 'starting.lock');
-  let lock;
+  let lock: number;
   try { lock = openSync(lockPath, 'wx', 0o600); }
   catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const owner = readJson(lockPath);
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    const owner = readJson<{ pid: number }>(lockPath);
     try { process.kill(owner.pid, 0); throw new Error('Another process is starting this board'); }
-    catch (failure) { if (failure.code !== 'ESRCH') throw failure; }
+    catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ESRCH') throw failure; }
     unlinkSync(lockPath);
     lock = openSync(lockPath, 'wx', 0o600);
   }
@@ -113,26 +143,27 @@ export async function ensureBoard({ agentDir, parentId, cwd, packageRoot, enviro
   writePrivate(lockPath, { pid: process.pid });
   try {
     const log = openSync(join(path, 'service.log'), 'a', 0o600);
-    const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'service.mjs'), path], {
+    const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'service.ts'), path], {
       detached: true, stdio: ['ignore', log, log], env: environment,
     });
     closeSync(log);
-    let startupError;
+    if (child.pid === undefined) throw new Error('Could not start board service');
+    let startupError: Error | undefined;
     child.on('error', error => { startupError = error; });
     child.unref();
     for (let index = 0; index < LIMITS.startup_checks; index += 1) {
       if (startupError) throw new Error('Could not start board service');
       if (existsSync(endpointPath)) {
-        const endpoint = readJson(endpointPath);
+        const endpoint = readJson<BoardEndpoint>(endpointPath);
         if (endpoint.pid === child.pid) {
-          const connection = { ...endpoint, token: configuration.token, path, configuration };
-          const status = await request(connection, 'status');
+          const connection: ConnectedBoard = { ...endpoint, token: configuration.token, path, configuration };
+          const status = await request<EndpointStatus>(connection, 'status');
           if (status.parentId !== parentId) throw new Error('Connected board belongs to another parent');
           return connection;
         }
       }
       if (child.exitCode !== null) throw new Error('Board service exited during startup; inspect its private log');
-      await new Promise(resolve => setTimeout(resolve, LIMITS.startup_interval_ms));
+      await new Promise<void>(resolve => setTimeout(resolve, LIMITS.startup_interval_ms));
     }
     child.kill('SIGTERM');
     throw new Error('Board service startup deadline exceeded');

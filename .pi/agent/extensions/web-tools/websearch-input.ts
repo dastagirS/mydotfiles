@@ -86,7 +86,7 @@ export function parseWebSearchToolParams(
 	return ok({ query: query.value, maxResults, depth, timeoutSeconds });
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+function isPlainObject(value: unknown): value is { [key: string]: unknown } {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

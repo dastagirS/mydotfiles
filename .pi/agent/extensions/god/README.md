@@ -50,7 +50,7 @@ An invalid attachment prevents the entire notification from starting. Once sendi
 From `~/.pi`:
 
 ```sh
-node --test agent/extensions/god/tests.test.mjs
+node --test agent/extensions/god/tests.test.ts
 ```
 
 Tests use the already-installed Pi runtime and mocked network calls. If installed elsewhere, set `PI_PACKAGE_ROOT` to the Pi package directory. No dependencies are installed and no Telegram messages are sent.

@@ -3,6 +3,12 @@ import { test } from 'node:test';
 import { collectReplies } from './model.ts';
 import { ReplyNavigator,Container,Text,TuiAltScreen,StdinBuffer,stripTerminalSequences,AssistantMessageComponent,UserMessageComponent,getMarkdownTheme,themeModule,createChatViewport } from './test-runtime.ts';
 const theme=themeModule.theme;
+interface MenuBounds { col: number; row: number; width: number; height: number }
+function menuBounds(navigator: unknown): MenuBounds {
+ const menu=(navigator as { menu?: { getBounds(): MenuBounds } }).menu;
+ assert.ok(menu);
+ return menu.getBounds();
+}
 const final=(id,text)=>({type:'message',id,message:{role:'assistant',api:'openai-completions',provider:'fixture',model:'fixture',stopReason:'stop',timestamp:id,usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},content:[{type:'text',text}]}});
 function fixture(){
  const terminal={columns:100,rows:26,kittyProtocolActive:false,stdinBuffer:new StdinBuffer(),start(input){this.stdinBuffer.on('data',input);this.input=data=>this.stdinBuffer.process(data);},stop(){this.stdinBuffer.destroy();},write(){},drainInput:async()=>{},moveBy(){},hideCursor(){},showCursor(){},clearLine(){},clearFromCursor(){},clearScreen(){},setTitle(){},setProgress(){},setProgramStatus(){}};
@@ -55,7 +61,7 @@ test('opens the menu centered in the viewport',()=>{
  add(f,old);add(f,current);f.navigator.update(collectReplies([old,current],new Set(['old','current'])),theme);
  try {
   assert.equal(f.navigator.attach(f.tui),true);f.tui.renderNow(true);f.navigator.openMenu();f.tui.renderNow(true);
-  const bounds=(f.navigator as any).menu.getBounds();assert.ok(bounds);
+  const bounds=menuBounds(f.navigator);assert.ok(bounds);
   assert.ok(Math.abs(bounds.col+bounds.width/2-f.terminal.columns/2)<=1,'Menu should be horizontally centered');
   assert.ok(Math.abs(bounds.row+bounds.height/2-f.terminal.rows/2)<=1,'Menu should be vertically centered');
  } finally {f.navigator.dispose();f.tui.stop();}
@@ -119,7 +125,7 @@ test('history clipping is visible inside the reply browser without warning notif
  try{
   assert.equal(f.navigator.attach(f.tui),true);f.tui.renderNow(true);assert.equal(f.tui.hasOverlay(),false);assert.deepEqual(f.warnings,[]);
   f.navigator.openMenu();f.tui.renderNow(true);assert.match(screen(f),/Replies/);
-  const top=f.view.scrollTop;const before=screen(f);const bounds=(f.navigator as any).menu.getBounds();assert.ok(bounds);
+  const top=f.view.scrollTop;const before=screen(f);const bounds=menuBounds(f.navigator);assert.ok(bounds);
   for(let index=0;index<2;index+=1){f.terminal.input(`\x1b[<64;${bounds.col+2};${bounds.row+3}M`);f.tui.renderNow(true);}
   assert.equal(f.view.scrollTop,top,'Wheel navigation in the list must not move the transcript');
   assert.notEqual(screen(f),before,'The reply list must scroll through older entries');

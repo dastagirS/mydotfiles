@@ -1,6 +1,7 @@
 import { Key, Loader, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from '@earendil-works/pi-tui';
 import type { ExtensionContext, Theme, ThemeColor } from '@earendil-works/pi-coding-agent';
-import { LIMITS } from './protocol.mjs';
+import { LIMITS } from './protocol.ts';
+import type { AgentIndicator, AgentState } from './types.ts';
 
 const ROSTER_ROWS_MAX = 6;
 const ROSTER_CHROME_ROWS = 4;
@@ -8,7 +9,6 @@ const ROSTER_WIDTH = 64;
 const ROSTER_WIDTH_MIN = 24;
 const WIDGET_KEY = 'message-board';
 
-type AgentIndicator = { ordinal: number; state: string };
 export type AgentView = {
   attached: boolean;
   connected: boolean;
@@ -17,7 +17,8 @@ export type AgentView = {
   pending: number | undefined;
   agents: AgentIndicator[] | undefined;
 };
-const STATES: Record<string, { icon: string; label: string; color: ThemeColor; priority: number }> = {
+interface StateVisual { icon: string; label: string; color: ThemeColor; priority: number }
+const STATES: { [state in AgentState]: StateVisual } = {
   error: { icon: '×', label: 'failed', color: 'error', priority: 0 },
   interrupted: { icon: '?', label: 'control interrupted', color: 'warning', priority: 1 },
   blocked: { icon: '!', label: 'needs a decision', color: 'warning', priority: 2 },
@@ -56,7 +57,8 @@ export class AgentPanel implements Component {
     for (const agent of (this.view.agents ?? []).slice(0, LIMITS.jobs)) counts.set(agent.state, (counts.get(agent.state) ?? 0) + 1);
     const metrics: string[] = [];
     if (this.view.attached && this.view.connected) {
-      for (const state of ['error', 'interrupted', 'blocked', 'working', 'ready', 'stopped', 'idle']) {
+      const states: AgentState[] = ['error', 'interrupted', 'blocked', 'working', 'ready', 'stopped', 'idle'];
+      for (const state of states) {
         const count = counts.get(state);
         if (count) metrics.push(this.theme.fg(STATES[state].color, `${state === 'working' ? this.frame : STATES[state].icon} ${count}`));
       }

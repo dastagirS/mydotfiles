@@ -3,8 +3,13 @@ import { test } from 'node:test';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { request, subscribe } from './client.mjs';
-import { LIMITS, readJson } from './protocol.mjs';
+import { request, subscribe } from './client.ts';
+import { LIMITS, readJson } from './protocol.ts';
+import type { Availability } from './types.ts';
+
+function fetchPath(input: string | URL | Request): string {
+  return new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname;
+}
 
 test('invalid or nonlocal endpoints never receive board capabilities', async () => {
   const original = globalThis.fetch;
@@ -25,6 +30,7 @@ test('private configuration parse errors do not echo sensitive file content and 
     const path = join(directory, 'private.json');
     writeFileSync(path, '{"token":"PRIVATE_VALUE_SHOULD_NOT_APPEAR",bad');
     assert.throws(() => readJson(path), error => {
+      assert.ok(error instanceof Error);
       assert.match(error.message, /Private board JSON/);
       assert.ok(!error.message.includes('PRIVATE_VALUE_SHOULD_NOT_APPEAR'));
       return true;
@@ -36,10 +42,10 @@ test('private configuration parse errors do not echo sensitive file content and 
 
 test('availability pushes carry validated pending counts without status polling', async () => {
   const original = globalThis.fetch;
-  const counts = [];
-  const paths = [];
-  globalThis.fetch = async url => {
-    paths.push(new URL(url).pathname);
+  const counts: number[] = [];
+  const paths: string[] = [];
+  globalThis.fetch = async input => {
+    paths.push(fetchPath(input));
     return new Response('{"type":"available","pending":3}\n{"type":"ping"}\n{"type":"available","pending":0}\n');
   };
   try {
@@ -51,13 +57,13 @@ test('availability pushes carry validated pending counts without status polling'
 
 test('an older running coordinator can supply the count through an event-driven status read', async () => {
   const original = globalThis.fetch;
-  const paths = [];
-  const counts = [];
-  globalThis.fetch = async (url, options) => {
-    const path = new URL(url).pathname;
+  const paths: string[] = [];
+  const counts: number[] = [];
+  globalThis.fetch = async (input, options) => {
+    const path = fetchPath(input);
     paths.push(path);
     if (path === '/events') return new Response('{"type":"available"}\n');
-    assert.equal(JSON.parse(options.body).action, 'status');
+    assert.equal(JSON.parse(String(options?.body)).action, 'status');
     return new Response('{"pending":2}');
   };
   try {
@@ -81,10 +87,10 @@ test('invalid pending counts do not reach the footer or delivery callback', asyn
 
 test('passive agent indicators arrive in the availability push without reading reports or polling status', async () => {
   const original = globalThis.fetch;
-  const paths = [];
-  const events = [];
-  globalThis.fetch = async url => {
-    paths.push(new URL(url).pathname);
+  const paths: string[] = [];
+  const events: Availability[] = [];
+  globalThis.fetch = async input => {
+    paths.push(fetchPath(input));
     return new Response(JSON.stringify({ type: 'available', pending: 1, stalled: false, agents: [{ ordinal: 1, state: 'working' }, { ordinal: 3, state: 'blocked' }] }) + '\n');
   };
   try {

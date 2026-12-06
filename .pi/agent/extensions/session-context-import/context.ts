@@ -6,6 +6,21 @@ const MAX_CONTEXT_ENTRIES = 5000;
 const MAX_RECORD_CHARS = 6000;
 const MAX_TOOL_RESULT_CHARS = 1600;
 
+interface MessageFields {
+  role?: unknown;
+  command?: unknown;
+  output?: unknown;
+  isError?: unknown;
+  toolName?: unknown;
+  content?: unknown;
+}
+
+interface ContentBlock {
+  type?: unknown;
+  text?: unknown;
+  name?: unknown;
+}
+
 export interface ExtractedContext {
   records: TextRecord[];
   skippedEntryCount: number;
@@ -44,7 +59,7 @@ function extractEntry(entry: SessionEntry): TextRecord | undefined {
   }
   if (entry.type !== "message") return undefined;
 
-  const message = entry.message as unknown as Record<string, unknown>;
+  const message = entry.message as MessageFields;
   const role = message.role;
   if (role === "bashExecution") {
     const command = stringValue(message.command);
@@ -86,7 +101,7 @@ function contentText(content: unknown): string {
   const parts: string[] = [];
   const blocksToRead = Math.min(content.length, 100);
   for (let index = 0; index < blocksToRead; index += 1) {
-    const block = content[index] as Record<string, unknown>;
+    const block = content[index] as ContentBlock;
     if (block?.type === "text") parts.push(stringValue(block.text));
     else if (block?.type === "toolCall") {
       const toolName = stringValue(block.name) || "tool";

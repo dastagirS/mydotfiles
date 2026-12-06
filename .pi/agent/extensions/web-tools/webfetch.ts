@@ -14,7 +14,7 @@ import {
 	type ToolOutputStoreError,
 	type WebFetchDetails,
 } from "./tool-output.ts";
-import { redactUrlCredentialsForDisplay, type ParsePublicHttpUrlError, type WebFetchFormat, type WebToolsSettings } from "./types.ts";
+import { redactUrlCredentialsForDisplay, type ParsePublicHttpUrlError, type WebToolsSettings } from "./types.ts";
 import { parseWebFetchToolParams } from "./webfetch-input.ts";
 
 export {
@@ -109,11 +109,12 @@ export function createWebFetchTool(composition?: WebFetchToolComposition) {
 			}
 		},
 
-		renderCall(args: { url: string; format?: WebFetchFormat }, theme: RenderTheme) {
+		renderCall(args: { url: string; format?: unknown }, theme: RenderTheme) {
 			let text = theme.fg("toolTitle", theme.bold("webfetch "));
 			text += theme.fg("accent", redactUrlCredentialsForDisplay(args.url));
-			if (args.format && args.format !== "markdown") {
-				text += theme.fg("muted", ` (${args.format})`);
+			const format = typeof args.format === "string" ? args.format : undefined;
+			if (format && format !== "markdown") {
+				text += theme.fg("muted", ` (${format})`);
 			}
 			return new Text(text, 0, 0);
 		},

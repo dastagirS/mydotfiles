@@ -1,4 +1,4 @@
-import { decodeTextBuffer, isAbortError, parseContentType, readBodyWithLimit } from "../network.ts";
+import { decodeTextBuffer, isAbortError, parseContentType, readBodyWithLimit, type WebHeaders } from "../network.ts";
 import { err, ok, type Result } from "../result.ts";
 import type { PublicHttpUrl } from "../types.ts";
 import {
@@ -15,7 +15,7 @@ export const MAX_SEARCH_RESPONSE_BYTES = 1 * 1024 * 1024;
 
 export interface HttpJsonRequest {
 	readonly url: PublicHttpUrl;
-	readonly headers: Readonly<Record<string, string>>;
+	readonly headers: Readonly<WebHeaders>;
 	readonly body: unknown;
 	readonly maxResponseBytes: number;
 }

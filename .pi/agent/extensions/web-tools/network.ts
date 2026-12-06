@@ -18,8 +18,10 @@ const TEXT_MIME_TYPES = new Set([
 ]);
 const RASTER_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
+export type WebHeaders = { [name: string]: string };
+
 export interface FetchWithRedirectsOptions {
-	headers: Record<string, string>;
+	headers: WebHeaders;
 	signal?: AbortSignal;
 	maxRedirects: number;
 	blockPrivateHosts: boolean;
@@ -503,7 +505,7 @@ async function fetchWithUserAgent(
 	}
 }
 
-function createPublicWebHeaders(accept: string, userAgent: string): Record<string, string> {
+function createPublicWebHeaders(accept: string, userAgent: string): WebHeaders {
 	return {
 		"User-Agent": userAgent,
 		Accept: accept,

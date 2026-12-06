@@ -27,7 +27,7 @@ Human `/board agents` opens a focused, on-demand roster using the public native 
 
 State arrives as bounded passive metadata in existing availability pushes. Rendering and roster inspection do not read report bodies, lease/acknowledge reports, call the model, enable delivery, or poll. The spinner is local UI animation only and stops while blocked, hidden, disconnected, or disposed. RPC/print mode keeps normal tools/status commands; native component factories are not rendered there, and `/board agents` safely directs unsupported clients to `/board status`.
 
-A coordinator already running older code cannot push per-agent metadata. Its queued-report aggregate is shown without inventing worker states (`activity unknown` when there are no reports); full rows arrive after an explicit coordinator restart when its workers are safely handled. Loading the extension never automatically restarts a live coordinator. To pick up changed native `.mjs` helpers reliably, restart only the parent Pi process and resume the same session (`pi --continue`); `/reload` can retain cached helpers. This UI revision needs no coordinator/worker restart.
+A coordinator already running older code cannot push per-agent metadata. Its queued-report aggregate is shown without inventing worker states (`activity unknown` when there are no reports); full rows arrive after an explicit coordinator restart when its workers are safely handled. Loading the extension never automatically restarts a live coordinator. To pick up changed native `.ts` helpers reliably, restart only the parent Pi process and resume the same session (`pi --continue`); `/reload` can retain cached helpers. This UI revision needs no coordinator/worker restart.
 
 Pending counts travel in availability notifications. A coordinator still running older code is supported through an event-driven status read; no restart, timer polling, or model call is required to update the label.
 
@@ -86,7 +86,7 @@ State lives under `getAgentDir()/boards/<parent-session-id>/`:
 
 Parent reload/exit disconnects its subscription, not the workers. Session binding entries restore ownership and live delivery on resume/reload. Other sessions and forks do not automatically inherit it. A coordinator crash loses RPC control; restart retains reports, clears abandoned inbox leases, and marks prior workers interrupted. It does not reattach guessed PIDs or replay tasks. Inspect actual artifacts before deciding on a new attempt. Cancelling cannot undo completed edits or other side effects.
 
-Defaults in `protocol.mjs`: four live workers (including idle ones), 32 cumulative jobs per parent-session board, 10,000 retained events and command identities, three reports per batch, three delivery attempts, 60 reports per worker/minute, 1,000 coordinator requests/minute, 64 KiB command bodies and worker stderr, 512 KiB client responses, 16 MiB buffered worker RPC output. A worker lifetime is 30 minutes including idle time; coordinator lifetime is 24 hours per process, with five-minute detached shutdown only when no workers remain. These are bounds, not automatic retries or scheduling guarantees. Exhaustion requires explicit inspection; no automatic pruning is performed.
+Defaults in `protocol.ts`: four live workers (including idle ones), 32 cumulative jobs per parent-session board, 10,000 retained events and command identities, three reports per batch, three delivery attempts, 60 reports per worker/minute, 1,000 coordinator requests/minute, 64 KiB command bodies and worker stderr, 512 KiB client responses, 16 MiB buffered worker RPC output. A worker lifetime is 30 minutes including idle time; coordinator lifetime is 24 hours per process, with five-minute detached shutdown only when no workers remain. These are bounds, not automatic retries or scheduling guarantees. Exhaustion requires explicit inspection; no automatic pruning is performed.
 
 ## Updating an existing installation
 
@@ -103,12 +103,22 @@ SQLite request failures now return sanitized schema/storage/recovery guidance an
 
 The bootstrap fix applies to newly launched workers. A coordinator already running in memory does not hot-load the improved startup-failure classification; loading that reporting change requires an explicit coordinator restart. Do not restart a board with needed live workers merely to refresh diagnostics. Existing failed jobs and reports are not rewritten, and no application worker is automatically retried. An intentional new attempt needs a distinct task key as described above.
 
+## Typecheck
+
+The coordinator, worker, store, protocol, client, types, and migration fixture are strict-checked with the TypeScript install already present in `web-tools`:
+
+```sh
+agent/extensions/web-tools/node_modules/.bin/tsc -p agent/extensions/message-board/tsconfig.json
+```
+
+This does not install dependencies. Test files run under Node's type stripping and are not included in the strict gate.
+
 ## Compatibility and verification
 
 Tested with Pi **1.4.0**, Node **26.11.1**, built-in `node:sqlite`. Worker bootstrapping deliberately uses installed Pi internals to retain its normal built-in extensions and RPC runtime; rerun integration tests when upgrading Pi. No new dependencies are installed.
 
 ```sh
-node --test agent/extensions/message-board/*.test.mjs agent/extensions/god/tests.test.mjs
+node --test agent/extensions/message-board/*.test.ts agent/extensions/god/tests.test.ts
 ```
 
 Tests use disposable agent directories, project trust, local model/MCP HTTP fixtures, and real Pi RPC processes. They exercise startup with omitted, empty, nonempty, and unmatched `enabledModels`, actual session scope preservation, sanitized scope warnings, bootstrap failure classification and private-cause redaction, normal capability/prompt inheritance, parent-only skill exclusion, upward-only identities, duplicate launches, asynchronous decisions, automatic parent wakeups/acknowledgements, lazy initialization without model calls, reload restoring live delivery with a retained worker and revised assignment, coordinator crash recovery, native confirmation routing, cancellation, FIFO/retry bounds, configuration privacy, bounded status output, a 32-agent constant-height rail, six-row scrolling/resizing, native main/fullscreen widget/dialog focus, unknown legacy metadata, and passive roster inspection. Failed fixtures are retained for inspection; successful fixtures are removed. They do not use live model providers or existing user sessions. Model adherence to scope, verification discipline, notification policy, and the no-spawning prompt is not established by a scripted fixture.

@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "types": [
+      "node"
+    ],
+    "typeRoots": [
+      "../web-tools/node_modules/@types"
+    ],
+    "lib": [
+      "ES2023"
+    ]
+  },
+  "include": [
+    "protocol.ts",
+    "types.ts",
+    "store.ts",
+    "client.ts",
+    "worker.ts",
+    "service.ts",
+    "migration-fixture.ts"
+  ]
+}

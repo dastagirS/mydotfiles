@@ -4,9 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BoardStore } from './store.mjs';
-import { digest, LIMITS } from './protocol.mjs';
-import { legacyBoard, LEGACY_JOBS_SCHEMA, LEGACY_TOKENS } from './migration-fixture.mjs';
+import { BoardStore } from './store.ts';
+import { digest, LIMITS } from './protocol.ts';
+import { legacyBoard, LEGACY_JOBS_SCHEMA, LEGACY_TOKENS } from './migration-fixture.ts';
 
 const definition = { cwd: tmpdir(), task: 'Historical assignment', scope: ['fixture.txt'], acceptance: ['Preserve history'] };
 function snapshot(database) {
@@ -137,7 +137,7 @@ test('independent processes serialize one legacy upgrade without changing histor
     const original = new DatabaseSync(join(directory, 'board.sqlite'));
     let before;
     try { before = snapshot(original); } finally { original.close(); }
-    const source = `import { BoardStore } from ${JSON.stringify(new URL('./store.mjs', import.meta.url).href)}; const store = new BoardStore(process.argv[1]); try { console.log(store.findTask(${JSON.stringify(digest(JSON.stringify(definition)))}).id); } finally { store.close(); }`;
+    const source = `import { BoardStore } from ${JSON.stringify(new URL('./store.ts', import.meta.url).href)}; const store = new BoardStore(process.argv[1]); try { console.log(store.findTask(${JSON.stringify(digest(JSON.stringify(definition)))}).id); } finally { store.close(); }`;
     const results = await Promise.allSettled(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', source, directory], { timeout: 10000, maxBuffer: 65536 })));
     for (const result of results) {
       assert.equal(result.status, 'fulfilled', result.status === 'rejected' ? result.reason.stderr : undefined);
@@ -158,7 +158,7 @@ test('process death before migration commit leaves the complete legacy database 
     const original = new DatabaseSync(join(directory, 'board.sqlite'));
     let before;
     try { before = snapshot(original); } finally { original.close(); }
-    const source = `import {DatabaseSync} from 'node:sqlite'; import {BoardStore} from ${JSON.stringify(new URL('./store.mjs', import.meta.url).href)}; const original=DatabaseSync.prototype.exec; DatabaseSync.prototype.exec=function(sql) { if (sql.includes('DROP TABLE jobs')) { process.stdout.write('copy-ready\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000); } return original.call(this,sql); }; const store=new BoardStore(process.argv[1]); store.close();`;
+    const source = `import {DatabaseSync} from 'node:sqlite'; import {BoardStore} from ${JSON.stringify(new URL('./store.ts', import.meta.url).href)}; const original=DatabaseSync.prototype.exec; DatabaseSync.prototype.exec=function(sql) { if (sql.includes('DROP TABLE jobs')) { process.stdout.write('copy-ready\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000); } return original.call(this,sql); }; const store=new BoardStore(process.argv[1]); store.close();`;
     child = spawn(process.execPath, ['--input-type=module', '-e', source, directory], { stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', chunk => { output = (output + chunk).slice(-65536); });

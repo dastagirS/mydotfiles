@@ -44,7 +44,7 @@ export function collectReplies(branch:readonly Entry[],visibleIds:ReadonlySet<st
    question=prompt.slice(0,LIMITS.questionCharsMax).replace(/\s+/g,' ').trim();
    candidates.push({id:entry.id,role:'user',message,question:'',text:prompt});continue;
   }
-  if(message.role!=='assistant'||message.stopReason!=='stop'||!Array.isArray(message.content)||message.content.length>LIMITS.contentPartsMax||message.content.some(part=>(part as ContentPart)?.type==='toolCall'))continue;
+  if(message.role!=='assistant'||message.stopReason!=='stop'||!Array.isArray(message.content)||message.content.length>LIMITS.contentPartsMax||message.content.some((part: unknown)=>(part as ContentPart)?.type==='toolCall'))continue;
   candidates.push({id:entry.id,role:'assistant',message,question});
  }
  const ordered=candidates;

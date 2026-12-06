@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { digest } from './protocol.mjs';
+import { digest } from './protocol.ts';
+import type { Assignment } from './types.ts';
 
 export const LEGACY_JOBS_SCHEMA = `CREATE TABLE jobs (
   id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, definition TEXT NOT NULL,
@@ -10,7 +11,7 @@ export const LEGACY_JOBS_SCHEMA = `CREATE TABLE jobs (
 )`;
 export const LEGACY_TOKENS = ['legacy-fixture-' + 'a'.repeat(32), 'legacy-fixture-' + 'b'.repeat(32)];
 
-export function legacyBoard(directory, definition) {
+export function legacyBoard(directory: string, definition: Assignment): void {
   mkdirSync(directory, { recursive: true });
   assert.equal(existsSync(join(directory, 'board.sqlite')), false, 'Fixture must never replace an existing board');
   const database = new DatabaseSync(join(directory, 'board.sqlite'));

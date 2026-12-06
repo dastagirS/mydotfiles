@@ -7,32 +7,58 @@ const MENU_PADDING_X = 2;
 const PREVIEW_CHARS_MAX = 640;
 const REPLY_LABEL_CHARS = 8;
 
+type NativeMessage = { content?: unknown; [key: string]: unknown };
+type NativeContentPart = { type?: unknown; text?: unknown };
+interface NativeMessageComponent extends Component {
+ lastMessage?: NativeMessage | null;
+ contentContainer?: Container;
+ children?: Component[];
+ messageId?: string;
+ isStreaming?: boolean;
+}
+interface NativeTranscriptView extends Component {
+ primary?: boolean;
+ scrollTo(row: number, options?: { disableFollow?: boolean }): void;
+ getContentWidth(columns: number): number;
+ child?: Component;
+ children: Component[];
+ scrollTop?: number;
+ isFollowingEnd?: boolean;
+}
+interface NativeLayoutEntry { component?: Component }
+interface NativeLayoutRoot { layoutType?: string; entries?: NativeLayoutEntry[] }
+type TuiWithLayout = TUI & { layoutRoot?: NativeLayoutRoot };
+interface NativeLayoutItem { component: Component; row: number; depth: number }
+
+
 function safe(text:string):string { return stripTerminalSequences(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g,''); }
 function summary(text:string):string { return safe(text.slice(0,PREVIEW_CHARS_MAX)).replace(/\s+/g,' ').replace(/^[#*>\s]+/,'').trim(); }
 function fingerprint(text:string):number { let hash=2166136261;for(let index=0;index<text.length;index+=1){hash^=text.charCodeAt(index);hash=Math.imul(hash,16777619);}return hash>>>0; }
 
-function nativeBodyRow(component:any,row:number,width:number):number|undefined {
- const parts=component.lastMessage.content;
+function nativeBodyRow(component:NativeMessageComponent,row:number,width:number):number|undefined {
+ const parts=component.lastMessage?.content;
  if(!Array.isArray(parts)||parts.length>LIMITS.contentPartsMax)return undefined;
- if(!parts.some((part:any)=>part?.type==='thinking'))return row;
- const body=parts.find((part:any)=>part?.type==='text'&&typeof part.text==='string'&&part.text.trim())?.text.trim();
+ if(!parts.some(value=>{const part=value as NativeContentPart;return part?.type==='thinking';}))return row;
+ const bodyPart=parts.find(value=>{const part=value as NativeContentPart;return part?.type==='text'&&typeof part.text==='string'&&part.text.trim();}) as NativeContentPart|undefined;
+ const body=typeof bodyPart?.text==='string'?bodyPart.text.trim():undefined;
  const children=component.contentContainer?.children;
  if(!body||!Array.isArray(children)||children.length>LIMITS.contentPartsMax||component.children?.length!==1||component.children[0]!==component.contentContainer)return undefined;
  let offset=0;let found:number|undefined;
  for(const child of children){
   if(typeof child?.render!=='function')return undefined;
-  if(child.text===body){if(found!==undefined)return undefined;found=row+offset;}
+  const childText=(child as Component & {text?: unknown}).text;
+  if(childText===body){if(found!==undefined)return undefined;found=row+offset;}
   offset+=child.render(width).length;if(offset>LIMITS.renderRowsMax)return undefined;
  }
  return found;
 }
 
 export class ReplyNavigator {
- private tui:any;
+ private tui!:TuiWithLayout;
  private theme:Theme;
- private originalRoot:any;
- private view:any;
- private originalDocument:any;
+ private originalRoot:NativeLayoutRoot|undefined;
+ private view!:NativeTranscriptView;
+ private originalDocument!:Component;
  private combined:Container|undefined;
  private snapshot:Snapshot={replies:[],limited:false};
  private selectedId:string|undefined;
@@ -60,15 +86,15 @@ export class ReplyNavigator {
  }
  attach(tui:TUI):boolean {
   if(this.disposed)return false;
-  this.tui=tui;
+  this.tui=tui as TuiWithLayout;
   if(tui.mode!=='fullscreen')return false;
   if(this.isMounted())return true;
   const root=this.tui.layoutRoot;
   const layout=root?.layoutType==='vstack'&&Array.isArray(root.entries)?{type:root.layoutType,entries:root.entries}:undefined;
   if(layout?.type!=='vstack'||layout.entries.length!==2)return false;
-  const view:any=layout.entries[0]?.component;
+  const view=layout.entries[0]?.component as NativeTranscriptView|undefined;
   if(view?.primary!==true||typeof view.scrollTo!=='function'||typeof view.getContentWidth!=='function'||!view.child||!Array.isArray(view.children)||view.children.length!==1||view.children[0]!==view.child)return false;
-  this.originalRoot=root;this.view=view;this.originalDocument=view.child;
+  this.originalRoot=root as NativeLayoutRoot;this.view=view;this.originalDocument=view.child;
   this.combined=new Container();this.combined.addChild(this.archive);this.combined.addChild(this.originalDocument);
   try {
    // Keep the native root, primary viewport and dock; only the UI history document is extended.
@@ -83,7 +109,7 @@ export class ReplyNavigator {
  syncLayout():void {
   if(this.disposed||!this.tui||this.isMounted())return;
   this.nativeRows.clear();this.nativeWidth=0;
-  if(this.combined&&this.view?.child===this.combined){this.view.child=this.originalDocument;this.view.children[0]=this.originalDocument;}
+  if(this.combined&&this.view.child===this.combined){this.view.child=this.originalDocument;this.view.children[0]=this.originalDocument;}
   if(this.tui.mode==='fullscreen'&&(!this.originalRoot||this.tui.layoutRoot===this.originalRoot))this.attach(this.tui);
  }
  update(snapshot:Snapshot,theme:Theme):void {
@@ -194,12 +220,12 @@ export class ReplyNavigator {
  private locateNative(reply:Reply):number|undefined {
   const width=this.width();if(width!==this.nativeWidth){this.nativeWidth=width;this.nativeRows.clear();}
   const cached=this.nativeRows.get(reply.id);if(cached!==undefined)return cached;
-  const pending=[{component:this.originalDocument,row:this.savedHeight(),depth:0}];
+  const pending:NativeLayoutItem[]=[{component:this.originalDocument,row:this.savedHeight(),depth:0}];
   let nodes=0;let renderedRows=0;const seen=new Set();
   if(this.snapshot.replies.filter(item=>!item.archived&&item.message===reply.message).length!==1)return undefined;
-  let found:{component:any;row:number}|undefined;
+  let found:{component:NativeMessageComponent;row:number}|undefined;
   while(pending.length){
-   const item=pending.pop()!;const component:any=item.component;
+   const item=pending.pop()!;const component=item.component as NativeMessageComponent;
    if(++nodes>LIMITS.layoutNodesMax||item.depth>LIMITS.layoutDepthMax||seen.has(component))return undefined;
    seen.add(component);
    const matches=reply.role==='user'?component?.constructor?.name==='UserMessageComponent'&&component.messageId===reply.id:component?.lastMessage===reply.message&&component.isStreaming!==true;
@@ -208,7 +234,7 @@ export class ReplyNavigator {
    if(component.children.length+pending.length>LIMITS.layoutNodesMax)return undefined;
    const rows=component.render(width);renderedRows+=rows.length;
    if(renderedRows>LIMITS.renderRowsMax)return undefined;
-   const children=[];let offset=0;
+   const children:NativeLayoutItem[]=[];let offset=0;
    for(const child of component.children){
     if(typeof child?.render!=='function')return undefined;
     const height=child.render(width).length;renderedRows+=height;if(renderedRows>LIMITS.renderRowsMax)return undefined;
@@ -244,7 +270,7 @@ export class ReplyNavigator {
   if(this.disposed)return;this.disposed=true;
   try{this.menu?.hide();}catch{this.fail('Reply overlay cleanup failed.');}finally{this.menu=undefined;}
   try{
-   if(this.combined&&this.view?.child===this.combined){this.view.child=this.originalDocument;this.view.children[0]=this.originalDocument;}
+   if(this.combined&&this.view.child===this.combined){this.view.child=this.originalDocument;this.view.children[0]=this.originalDocument;}
    this.tui?.requestRender();
   }catch{this.fail('Reply layout cleanup failed; reload the parent session before further navigation.');}
   this.savedCache.clear();this.savedRows.clear();this.nativeRows.clear();this.searchText.clear();this.searchTextSignature='';this.archiveLines=undefined;this.snapshot={replies:[],limited:false};

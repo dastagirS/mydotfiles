@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { ImportMode, TextRecord } from "./types.ts";
 
@@ -16,6 +16,22 @@ const MAX_TOOL_INPUT_CHARS = 1_200;
 const MAX_HEAD_RECORDS = 80;
 const MAX_TAIL_RECORDS = 240;
 const SUMMARY_PROMPT_VERSION = "state-v2";
+
+interface ProjectStatePayload {
+  goal?: unknown;
+  project_context?: unknown;
+  completed?: unknown;
+  current_state?: unknown;
+  current_problem?: unknown;
+  failed_attempts?: unknown;
+  decisions?: unknown;
+  files_changed?: unknown;
+  verification?: unknown;
+  constraints?: unknown;
+  next_steps?: unknown;
+  warnings?: unknown;
+  open_questions?: unknown;
+}
 
 interface ProjectState {
   goal: string;
@@ -34,7 +50,7 @@ interface ProjectState {
 }
 
 export interface SummaryOptions {
-  model: Model<any>;
+  model: Model<Api>;
   modelRegistry: ModelRegistry;
   sourceName: string;
   sourceId: string;
@@ -325,11 +341,11 @@ async function callModel(
 function extractAssistantText(response: AssistantMessage): string {
   assert.ok(response !== null && typeof response === "object", "Assistant response is required");
   assert.ok(Array.isArray(response.content), "Assistant response content must be an array");
-  const text = response.content
-    .filter((block) => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
+  const texts: string[] = [];
+  for (const block of response.content) {
+    if (block.type === "text" && typeof block.text === "string") texts.push(block.text);
+  }
+  const text = texts.join("\n").trim();
   assert.ok(typeof text === "string", "Assistant response text must be a string");
   assert.ok(text.length <= DEEP_OUTPUT_TOKENS * 8, "Assistant response exceeds output safety bound");
   return redactSecrets(text);
@@ -388,7 +404,7 @@ function parseProjectState(text: string): ProjectState {
   const end = fenced.lastIndexOf("}");
   if (start < 0 || end <= start) return emptyProjectState(text);
   try {
-    const value = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+    const value = JSON.parse(fenced.slice(start, end + 1)) as ProjectStatePayload;
     const state = {
       goal: stringField(value.goal),
       project_context: stringField(value.project_context),

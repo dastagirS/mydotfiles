@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BoardStore } from './store.mjs';
-import { LIMITS, assignment, report, workerInstructions } from './protocol.mjs';
+import { BoardStore } from './store.ts';
+import { LIMITS, assignment, report, workerInstructions } from './protocol.ts';
 
 const definition = { cwd: tmpdir(), task: 'Implement assigned module', scope: ['module.js'], acceptance: ['Run the module tests'] };
 

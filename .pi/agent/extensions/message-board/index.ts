@@ -2,23 +2,42 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { Type } from 'typebox';
 import { getAgentDir, getPackageDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { ensureBoard, request, subscribe } from './client.mjs';
-import { digest, LIMITS, readJson, taskPrompt, WORKER_MARKER } from './protocol.mjs';
+import { ensureBoard, request, subscribe } from './client.ts';
+import { digest, LIMITS, readJson, taskPrompt, WORKER_MARKER } from './protocol.ts';
 import { AgentDashboard, type AgentView } from './panel.ts';
 import { boardToolRenderers } from './renderers.ts';
+import type { AgentIndicator, Availability, BoardConnection, BoardStatusResult, ClaimedEvent, CommandResult, Job, WorkerCredentials } from './types.ts';
 
 const BINDING_TYPE = 'message-board-binding';
 const BRANCH_ENTRIES_MAX = 100000;
-type BoardReport = {
-  id: string; job_id: string; revision: number; kind: string; source: string;
-  payload: unknown; answer: string | null; answerTruncated: boolean;
-};
+const SUBAGENT_ACTIONS = ['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'reconnect', 'cancel', 'stop'] as const;
+type SubagentAction = typeof SUBAGENT_ACTIONS[number];
+function subagentAction(value: string): SubagentAction {
+  const action = SUBAGENT_ACTIONS.find(candidate => candidate === value);
+  if (!action) throw new Error('Unknown subagent action');
+  return action;
+}
+interface SubagentParameters {
+  action: SubagentAction;
+  cwd?: string;
+  task?: string;
+  scope?: string[];
+  acceptance?: string[];
+  taskKey?: string;
+  jobId?: string;
+  eventId?: string;
+  answer?: string;
+  ids?: string[];
+  provider?: string;
+  model?: string;
+  thinking?: string;
+}
 
 export default function messageBoard(pi: ExtensionAPI): void {
   const workerFile = process.env[WORKER_MARKER];
   if (workerFile) {
-    const worker = readJson(workerFile);
-    const connection = { url: worker.url, token: worker.token };
+    const worker = readJson<WorkerCredentials>(workerFile);
+    const connection: BoardConnection = { url: worker.url, token: worker.token };
     let revision = 1;
     pi.registerTool({
       name: 'board_post', label: 'Post to parent board',
@@ -32,13 +51,14 @@ export default function messageBoard(pi: ExtensionAPI): void {
         eventId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
       }, { additionalProperties: false }),
       async execute(callId, parameters, signal) {
-        const result = await request(connection, 'post', { ...parameters, revision, eventId: parameters.eventId ?? digest(callId) }, { signal });
+        const result = await request<CommandResult>(connection, 'post', { ...parameters, revision, eventId: parameters.eventId ?? digest(callId) }, { signal });
         return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
       },
     });
     pi.on('before_agent_start', async (event, ctx) => {
       try {
-        const { job } = await request(connection, 'context', {}, { signal: ctx.signal });
+        const { job } = await request<{ job: Job | undefined }>(connection, 'context', {}, { signal: ctx.signal });
+        if (!job) throw new Error('Worker assignment is unavailable');
         revision = job.revision;
         event.systemPromptOptions.skills = event.systemPromptOptions.skills.filter(skill => skill.name !== 'subagent');
         event.systemPromptOptions.sections.worker_assignment = taskPrompt(job);
@@ -58,13 +78,13 @@ export default function messageBoard(pi: ExtensionAPI): void {
   let pumping = false;
   let wakePending = false;
   let inflight: string[] = [];
-  let waiting: BoardReport[] = [];
+  let waiting: ClaimedEvent[] = [];
   let deliveryEnabled = false;
   let attaching: Promise<void> | undefined;
   let pendingCount: number | undefined;
   let subscriptionConnected = false;
   let deliveryStalled = false;
-  let agentIndicators: AgentView['agents'];
+  let agentIndicators: AgentIndicator[] | undefined;
   let boardExpected = false;
   const agentDashboard = new AgentDashboard();
 
@@ -86,15 +106,15 @@ export default function messageBoard(pi: ExtensionAPI): void {
     pumping = true;
     try {
       if (!waiting.length) {
-        const result = await request(active, 'claim', { consumer: consumerId }, { signal: controller.signal });
+        const result = await request<{ events: ClaimedEvent[] }>(active, 'claim', { consumer: consumerId }, { signal: controller.signal });
         if (captured !== generation || connection !== active || !context || controller?.signal.aborted) return;
         waiting = result.events;
       }
       // Stop can arrive while a claim is in flight. Keep its lease for durable recovery; never inject it.
       if (!deliveryEnabled) { renderStatus(); return; }
       if (!waiting.length) {
-        const status = await request(active, 'status', {}, { signal: controller.signal });
-        if (captured === generation && connection === active) { deliveryStalled = status.stalled; renderStatus(); }
+        const status = await request<BoardStatusResult>(active, 'status', {}, { signal: controller.signal });
+        if (captured === generation && connection === active) { deliveryStalled = status.stalled ?? false; renderStatus(); }
         return;
       }
       deliveryStalled = false;
@@ -141,7 +161,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
     void (async () => {
       for (let attempt = 0; attempt < LIMITS.subscription_attempts && !signal.aborted; attempt += 1) {
         try {
-          await subscribe({ ...active, consumer: consumerId }, signal, (event: { pending: number; stalled?: boolean; agents?: AgentView['agents'] }) => {
+          await subscribe({ ...active, consumer: consumerId }, signal, (event: Availability) => {
             if (signal.aborted || connection !== active) return;
             subscriptionConnected = true;
             pendingCount = event.pending;
@@ -186,7 +206,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
     try { await attaching; }
     finally { attaching = undefined; }
   }
-  async function execute(action: string, parameters: Record<string, unknown>, callId: string, ctx: ExtensionContext): Promise<unknown> {
+  async function execute(action: SubagentAction, parameters: SubagentParameters, callId: string, ctx: ExtensionContext): Promise<CommandResult> {
     await ensureAttached(ctx);
     if (action === 'reconnect') {
       const cwd = connection!.configuration.cwd;
@@ -204,7 +224,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
       return { reconnected: true };
     }
     const active = connection!;
-    const result = await request(active, action, {
+    const result = await request<CommandResult>(active, action, {
       ...parameters, commandId: digest(callId),
       ...(action === 'ack' ? { consumer: consumerId } : {}),
       ...(action === 'delegate' ? {
@@ -215,7 +235,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
       } : {}),
     }, { signal: ctx.signal });
     if (action === 'ack') {
-      inflight = inflight.filter(id => !(parameters.ids as string[]).includes(id));
+      inflight = inflight.filter(id => !(parameters.ids ?? []).includes(id));
       renderStatus();
       void pump();
     }
@@ -241,7 +261,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
     description: 'Parent-only RPC delegation and durable upward message board. The board initializes automatically on first use and report delivery is always live; no init, continue, or pause step. delegate/instruct need task, scope, acceptance. Delegation returns immediately. respond uses eventId and answer; ack uses delivered ids. status inspects state; cancel stops one job, stop stops this board. Never delegate code review. Inspect uncertain outcomes before retrying.',
     exposure: 'model-only',
     parameters: Type.Object({
-      action: Type.Union(['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'reconnect', 'cancel', 'stop'].map(value => Type.Literal(value))),
+      action: Type.Union(SUBAGENT_ACTIONS.map(value => Type.Literal(value))),
       cwd: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
       task: Type.Optional(Type.String({ minLength: 1, maxLength: LIMITS.task })),
       scope: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1000 }), { minItems: 1, maxItems: 32 })),
@@ -254,7 +274,8 @@ export default function messageBoard(pi: ExtensionAPI): void {
       thinking: Type.Optional(Type.String({ maxLength: 32 })),
     }, { additionalProperties: false }),
     async execute(callId, parameters, _signal, _onUpdate, ctx) {
-      const result = await execute(parameters.action, parameters, callId, ctx);
+      const action = subagentAction(parameters.action);
+      const result = await execute(action, { ...parameters, action }, callId, ctx);
       return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
     },
   });
@@ -267,7 +288,7 @@ export default function messageBoard(pi: ExtensionAPI): void {
         ctx.ui.notify('Use /board agents, /board status, /board reconnect, /board stop.', 'warning');
         return;
       }
-      try { ctx.ui.notify(JSON.stringify(await execute(action, {}, randomUUID(), ctx)), 'info'); }
+      try { const selected = subagentAction(action); ctx.ui.notify(JSON.stringify(await execute(selected, { action: selected }, randomUUID(), ctx)), 'info'); }
       catch (error) { ctx.ui.notify(error instanceof Error ? error.message : 'Board command failed', 'error'); }
     },
   });

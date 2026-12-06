@@ -19,12 +19,12 @@ session_rules {"action":"remove","id":"<ID from list>"}
 ## Verification
 
 ```sh
-node --test agent/extensions/session-rules/*.test.mjs
+node --test agent/extensions/session-rules/*.test.ts
 ```
 
 Tests use installed Pi (`PI_PACKAGE_ROOT` overrides its default global npm location). Coverage: character boundaries with native schema validation, multiline/emoji, duplicates, stable IDs/removal, 105 rules with pagination, invalid arguments, cancelled/failed writes, native JSONL resume and synthetic native compaction entries, native forks, tree navigation and fresh-session isolation. The isolated native SDK loads the extension from its file path, exposes its real wrapped tool, and runs Pi's actual request-context transform while preserving other instructions/tools. Temporary fixture directories are removed in `finally` and removal is asserted.
 
-`application.test.mjs` additionally launches the actual bundled Pi CLI in RPC mode, in an isolated HOME/config/project with an allowlisted environment and this extension autodiscovered from its copied directory. A scripted OpenAI-compatible provider listens only on loopback. The complete agent loop executes list/add/duplicate/invalid/remove calls; assertions inspect actual provider-bound instructions and tool results before and after changes. Normal global/appended/project instructions and the native read-tool declaration remain present.
+`application.test.ts` additionally launches the actual bundled Pi CLI in RPC mode, in an isolated HOME/config/project with an allowlisted environment and this extension autodiscovered from its copied directory. A scripted OpenAI-compatible provider listens only on loopback. The complete agent loop executes list/add/duplicate/invalid/remove calls; assertions inspect actual provider-bound instructions and tool results before and after changes. Normal global/appended/project instructions and the native read-tool declaration remain present.
 
 The application check covers native extension reload (`ctx.reload()` through a fixture command, the same runtime operation used by `/reload`), native compaction with a summary returned by the loopback provider, process stop/restart/resume, native clone/fork, switch-back, removal across reload/restart, and fresh-session isolation. It verifies persisted custom entries, a real native compaction entry, a reload lifecycle event, exactly one active request-only rule section, and byte-identical instruction files. The first successful run made **29 loopback provider requests**. Profiles/processes/server are cleaned up in `finally`; deletion is asserted.
 

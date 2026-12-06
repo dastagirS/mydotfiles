@@ -180,6 +180,6 @@ function isSseResponse(body: string, contentType: string): boolean {
 	return contentType.toLowerCase().includes("text/event-stream") || /^data:/m.test(body);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is { [key: string]: unknown } {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -52,7 +52,7 @@
 
 # Flagged by the secret-pattern scan; keep private pending manual review.
 /.config/opencode/service.json
-/.pi/agent/extensions/message-board/integration.test.mjs
+/.pi/agent/extensions/message-board/integration.test.ts
 
 # Pi runtime and connection settings may contain credentials or private history.
 !/.pi/

@@ -4,7 +4,7 @@ import type { ImportMetadata, ImportSummary, SessionManagerLike } from "./types.
 
 const CUSTOM_MESSAGE_TYPE = "session-context-import";
 
-export function hasDuplicateImport(sessionManager: SessionManagerLike, summary: ImportSummary): boolean {
+export function hasDuplicateImport(sessionManager: Pick<SessionManagerLike, 'getEntries'>, summary: ImportSummary): boolean {
   assert.ok(sessionManager !== null && typeof sessionManager === "object", "Session manager is required");
   assert.ok(summary !== null && typeof summary === "object", "Import summary is required");
 

@@ -1,6 +1,6 @@
 import { Text, stripTerminalSequences, truncateToWidth, type Component } from '@earendil-works/pi-tui';
 import type { ToolRenderers } from '@earendil-works/pi-coding-agent';
-import { LIMITS } from './protocol.mjs';
+import { LIMITS } from './protocol.ts';
 
 const DISPLAY_CHARS_MAX = LIMITS.response_bytes * 2;
 const CONTENT_BLOCKS_MAX = 128;
@@ -8,6 +8,22 @@ const JOB_ID_CHARS = 8;
 const ACTIONS = new Set(['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'reconnect', 'cancel', 'stop']);
 const KINDS = new Set(['progress', 'needs_decision', 'result', 'failed']);
 const FALLBACK = 'Result received · expand for details';
+
+interface BoardToolDetails {
+  jobs?: unknown;
+  pending?: unknown;
+  reconnected?: unknown;
+  stopping?: unknown;
+  retryEnabled?: unknown;
+  cancellationRequested?: unknown;
+  acknowledged?: unknown;
+  alreadyAnswered?: unknown;
+  accepted?: unknown;
+  jobId?: unknown;
+  duplicate?: unknown;
+  delivery?: unknown;
+  id?: unknown;
+}
 
 function compactLine(text: string): Component {
   return { render: width => width > 0 ? [truncateToWidth(text, width)] : [], invalidate() {} };
@@ -36,23 +52,24 @@ function resultText(content: { type: string; text?: string }[]): string {
 }
 function actionOf(args: unknown, toolName: 'subagent' | 'board_post'): unknown {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
-  return (args as Record<string, unknown>)[toolName === 'subagent' ? 'action' : 'kind'];
+  return toolName === 'subagent' ? (args as { action?: unknown }).action : (args as { kind?: unknown }).kind;
 }
-function summary(action: unknown, details: Record<string, unknown>): string {
+function summary(action: unknown, details: BoardToolDetails): string {
   if (action === 'status') {
     if (!Array.isArray(details.jobs) || details.jobs.length > LIMITS.jobs) return FALLBACK;
     let working = 0;
     let cancelled = 0;
     let failed = 0;
     let interrupted = 0;
-    for (const job of details.jobs) {
-      if (!job || typeof job !== 'object') return FALLBACK;
-      if (['starting', 'working', 'cancelling'].includes(job.state)) working++;
+    for (const item of details.jobs) {
+      if (!item || typeof item !== 'object') return FALLBACK;
+      const job = item as { state?: unknown; stage?: unknown };
+      if (typeof job.state === 'string' && ['starting', 'working', 'cancelling'].includes(job.state)) working++;
       if (job.state === 'cancelled') cancelled++;
       if (job.state === 'error' || job.stage === 'failed' || job.stage === 'startup_failed') failed++;
       if (job.state === 'interrupted') interrupted++;
     }
-    const pending = Number.isSafeInteger(details.pending) && Number(details.pending) >= 0 && Number(details.pending) <= LIMITS.events ? details.pending : '?';
+    const pending = typeof details.pending === 'number' && Number.isSafeInteger(details.pending) && details.pending >= 0 && details.pending <= LIMITS.events ? details.pending : '?';
     const warnings = `${failed ? `${failed} failed · ` : ''}${interrupted ? `${interrupted} interrupted · ` : ''}`;
     return `${details.jobs.length} jobs · ${warnings}${working} working · ${cancelled} cancelled · ${pending} reports pending`;
   }
@@ -86,7 +103,7 @@ export function boardToolRenderers(toolName: 'subagent' | 'board_post'): ToolRen
       if (options.expanded) return new Text(theme.fg(context.isError ? 'error' : 'toolOutput', resultText(result.content)), 0, 0);
       if (context.isError) return compactLine(theme.fg('error', 'Error: ' + resultText(result.content).replace(/\s+/g, ' ')));
       if (options.isPartial) return compactLine(theme.fg('muted', 'Working…'));
-      const details = result.details && typeof result.details === 'object' && !Array.isArray(result.details) ? result.details as Record<string, unknown> : {};
+      const details: BoardToolDetails = result.details && typeof result.details === 'object' && !Array.isArray(result.details) ? result.details as BoardToolDetails : {};
       let text = FALLBACK;
       if (toolName === 'board_post') {
         if (details.delivery === 'durably_queued' && typeof details.id === 'string') text = `Report queued${details.duplicate === true ? ' · already stored' : ''}`;

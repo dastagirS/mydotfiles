@@ -19,7 +19,7 @@ export async function loadTelegramConfiguration(directory: string): Promise<Tele
   if (typeof directory !== "string" || directory.length === 0) {
     throw new Error("Telegram configuration directory is required.");
   }
-  let environment: Record<string, string>;
+  let environment: NodeJS.ProcessEnv;
   let file;
   try {
     file = await open(join(directory, ".env"), "r");

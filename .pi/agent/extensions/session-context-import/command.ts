@@ -87,6 +87,7 @@ export async function runImportCommand(
     sourceSnapshot.modifiedTimeMs,
   );
   let summary: ImportSummary = {
+    sourceSessionId: selected.id,
     content: formatDigest(deterministicDigest),
     digestHash: deterministicDigest.digestHash,
     method: "deterministic",
@@ -111,6 +112,7 @@ export async function runImportCommand(
       const cached = options.refresh ? undefined : await readSummaryCache(cacheKey);
       if (cached) {
         summary = {
+          sourceSessionId: selected.id,
           content: cached.content,
           digestHash: hashImportContent(selected.id, sourceSnapshot.leafId, cached.content),
           method: cached.method,
@@ -135,6 +137,7 @@ export async function runImportCommand(
           });
           const content = formatLlmImport(generated.content, selected, sourceSnapshot, generated.method, generated.omittedRecordCount);
           summary = {
+            sourceSessionId: selected.id,
             content,
             digestHash: hashImportContent(selected.id, sourceSnapshot.leafId, content),
             method: generated.method,
@@ -209,7 +212,7 @@ export async function runImportCommand(
     ctx.ui.notify(`Could not import session context: ${formatError(error)}`, "error");
     return;
   }
-  ctx.ui.notify(`Imported context from ${displayCandidate(selected)}.`, "success");
+  ctx.ui.notify(`Imported context from ${displayCandidate(selected)}.`, "info");
 }
 
 function selectSummaryEntries(sourceSnapshot: { entries: SessionEntry[]; branchEntries: SessionEntry[] }): SessionEntry[] {

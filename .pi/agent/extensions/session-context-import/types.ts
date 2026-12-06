@@ -69,6 +69,7 @@ export interface ImportMetadata {
 }
 
 export interface ImportSummary {
+  sourceSessionId: string;
   content: string;
   digestHash: string;
   method: "deterministic" | "llm-state" | "llm-deep";

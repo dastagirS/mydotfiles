@@ -15,7 +15,7 @@ export async function loadCandidateFromPath(sourcePath: string, currentSessionFi
   const sourceManager = SessionManager.open(absolutePath);
   const header = sourceManager.getHeader();
   const entries = sourceManager.getEntries();
-  assert.ok(header !== undefined, "Source session header is missing");
+  assert.ok(header !== undefined && header !== null, "Source session header is missing");
   assert.ok(Array.isArray(entries), "Source session entries are invalid");
   const candidate: CandidateSession = {
     path: absolutePath,
