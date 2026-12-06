@@ -31,7 +31,6 @@ export const LIMITS = Object.freeze({
   notifications: 40000,
   startup_checks: 100,
   startup_interval_ms: 50,
-  subscription_attempts: 3,
   subscription_delay_ms: 200,
   kill_delay_ms: 3000,
   heartbeat_ms: 30000,

@@ -49,7 +49,7 @@ function lines(component, width = 100) { return component.render(width).map(stri
 
 const jobId = '3d711173-9c88-41d1-af04-4366b7688937';
 const args = { action: 'status', jobId, task: 'PRIVATE_TASK_SENTINEL', scope: ['/private/source'], answer: 'PRIVATE_ANSWER_SENTINEL' };
-const status = { jobs: Array.from({ length: 32 }, (_, index) => ({ id: `job-${index}`, state: 'cancelled', stage: 'result_reported', taskPreview: 'PRIVATE_TASK_SENTINEL', cwdPreview: '/private/source' })), pending: 0, unresolved: [], deliveryMode: 'running' };
+const status = { jobs: Array.from({ length: 32 }, (_, index) => ({ id: `job-${index}`, state: 'cancelled', stage: 'result_reported', taskPreview: 'PRIVATE_TASK_SENTINEL', cwdPreview: '/private/source' })), pending: 0, unresolved: [] };
 
 test('registered subagent status stays two content lines; native expansion preserves complete arguments and results', async () => {
   const tool = (await definitions()).get('subagent');
@@ -80,8 +80,6 @@ test('both roles register compact renderers; each action reflects acceptance rat
     ['ack', { acknowledged: ['event-one', 'event-two'] }, /Acknowledged 2 reports/],
     ['cancel', { cancellationRequested: jobId }, /Cancellation requested/],
     ['retry', { retryEnabled: true }, /retry enabled/i],
-    ['reconnect', { reconnected: true }, /reconnected/],
-    ['stop', { stopping: true }, /stop requested/],
   ]) {
     const component = row(parent, { action, task: 'PRIVATE_TASK_SENTINEL' }, details);
     assert.equal(lines(component).length, 2);

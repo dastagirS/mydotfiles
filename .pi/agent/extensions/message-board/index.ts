@@ -4,13 +4,15 @@ import { Type } from 'typebox';
 import { getAgentDir, getPackageDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { ensureBoard, request, subscribe } from './client.ts';
 import { digest, LIMITS, readJson, taskPrompt, WORKER_MARKER } from './protocol.ts';
-import { AgentDashboard, type AgentView } from './panel.ts';
+import { AgentDashboard } from './panel.ts';
 import { boardToolRenderers } from './renderers.ts';
-import type { AgentIndicator, Availability, BoardConnection, BoardStatusResult, ClaimedEvent, CommandResult, Job, WorkerCredentials } from './types.ts';
+import type { AgentIndicator, Availability, BoardConnection, ClaimedEvent, CommandResult, Job, WorkerCredentials } from './types.ts';
 
 const BINDING_TYPE = 'message-board-binding';
 const BRANCH_ENTRIES_MAX = 100000;
-const SUBAGENT_ACTIONS = ['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'reconnect', 'cancel', 'stop'] as const;
+const RECONNECT_DELAY_MS_MAX = 30000;
+const RECONNECT_BACKOFF_EXPONENT_MAX = 7;
+const SUBAGENT_ACTIONS = ['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'cancel'] as const;
 type SubagentAction = typeof SUBAGENT_ACTIONS[number];
 function subagentAction(value: string): SubagentAction {
   const action = SUBAGENT_ACTIONS.find(candidate => candidate === value);
@@ -79,45 +81,32 @@ export default function messageBoard(pi: ExtensionAPI): void {
   let wakePending = false;
   let inflight: string[] = [];
   let waiting: ClaimedEvent[] = [];
-  let deliveryEnabled = false;
   let attaching: Promise<void> | undefined;
   let pendingCount: number | undefined;
-  let subscriptionConnected = false;
-  let deliveryStalled = false;
   let agentIndicators: AgentIndicator[] | undefined;
-  let boardExpected = false;
   const agentDashboard = new AgentDashboard();
 
   function renderStatus(): void {
     context?.ui.setStatus('message-board', undefined);
-    if (context) agentDashboard.update(context, {
-      attached: connection !== undefined || boardExpected, connected: subscriptionConnected, deliveryEnabled,
-      stalled: deliveryStalled, pending: pendingCount, agents: agentIndicators,
-    });
+    if (context) agentDashboard.update(context, { pending: pendingCount, agents: agentIndicators });
   }
 
   async function pump(): Promise<void> {
-    if (!deliveryEnabled || !connection || !context || !controller || inflight.length) return;
-    // An availability push can race an empty claim; coalesce it instead of losing the wakeup or polling.
+    if (!connection || !context || !controller || inflight.length) return;
     if (pumping) { wakePending = true; return; }
     wakePending = false;
     const active = connection;
+    const consumer = consumerId;
     const captured = generation;
     pumping = true;
     try {
       if (!waiting.length) {
-        const result = await request<{ events: ClaimedEvent[] }>(active, 'claim', { consumer: consumerId }, { signal: controller.signal });
-        if (captured !== generation || connection !== active || !context || controller?.signal.aborted) return;
+        const result = await request<{ events: ClaimedEvent[] }>(active, 'claim', { consumer }, { signal: controller.signal });
+        if (captured !== generation || connection !== active || consumerId !== consumer || !context || controller?.signal.aborted) return;
         waiting = result.events;
       }
-      // Stop can arrive while a claim is in flight. Keep its lease for durable recovery; never inject it.
-      if (!deliveryEnabled) { renderStatus(); return; }
-      if (!waiting.length) {
-        const status = await request<BoardStatusResult>(active, 'status', {}, { signal: controller.signal });
-        if (captured === generation && connection === active) { deliveryStalled = status.stalled ?? false; renderStatus(); }
-        return;
-      }
-      deliveryStalled = false;
+      if (captured !== generation || connection !== active || consumerId !== consumer || !context || controller?.signal.aborted) return;
+      if (!waiting.length) return;
       const ids = waiting.map(entry => entry.id);
       const reports = waiting.map(entry =>
         JSON.stringify({ eventId: entry.id, workerId: entry.job_id, revision: entry.revision, kind: entry.kind, source: entry.source, answer: entry.answer, answerTruncated: entry.answerTruncated, report: entry.payload })).join('\n');
@@ -130,58 +119,88 @@ export default function messageBoard(pi: ExtensionAPI): void {
       waiting = [];
       renderStatus();
     } catch {
-      if (captured === generation && !controller?.signal.aborted) context?.ui.notify('Board delivery failed; reports remain stored. Use /board status or reload to reconnect.', 'warning');
+      if (captured === generation) waiting = [];
     } finally {
       if (captured === generation) {
         pumping = false;
-        if (deliveryEnabled && wakePending && !inflight.length) queueMicrotask(() => { void pump(); });
+        if (wakePending && !inflight.length) queueMicrotask(() => { void pump(); });
       }
     }
   }
+  function delay(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise(resolve => {
+      const abort = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+    });
+  }
   async function attach(ctx: ExtensionContext, cwd: string): Promise<void> {
     context = ctx;
-    boardExpected = true;
-    subscriptionConnected = false;
+    controller?.abort();
+    const activeController = new AbortController();
+    controller = activeController;
+    generation += 1;
+    const activeGeneration = generation;
+    consumerId = randomUUID();
+    connection = undefined;
+    pendingCount = undefined;
+    agentIndicators = undefined;
+    inflight = [];
+    waiting = [];
+    pumping = false;
+    wakePending = false;
     renderStatus();
     connection = await ensureBoard({ agentDir: getAgentDir(), parentId: ctx.sessionManager.getSessionId(), cwd, packageRoot: getPackageDir() });
-    context = ctx;
-    pendingCount = undefined;
-    subscriptionConnected = false;
-    deliveryStalled = false;
-    agentIndicators = undefined;
+    if (controller !== activeController || activeGeneration !== generation) return;
     renderStatus();
-    controller?.abort();
-    controller = new AbortController();
-    consumerId = randomUUID();
-    deliveryEnabled = true;
-    renderStatus();
-    const active = connection;
     void pump();
-    const signal = controller.signal;
-    void (async () => {
-      for (let attempt = 0; attempt < LIMITS.subscription_attempts && !signal.aborted; attempt += 1) {
+    void supervise(ctx, cwd, activeGeneration, activeController.signal);
+  }
+  async function supervise(ctx: ExtensionContext, cwd: string, activeGeneration: number, signal: AbortSignal): Promise<void> {
+    let attempt = 0;
+    while (!signal.aborted && generation === activeGeneration) {
+      if (!connection) {
         try {
-          await subscribe({ ...active, consumer: consumerId }, signal, (event: Availability) => {
-            if (signal.aborted || connection !== active) return;
-            subscriptionConnected = true;
-            pendingCount = event.pending;
-            agentIndicators = event.agents;
-            deliveryStalled = event.stalled ?? deliveryStalled;
-            renderStatus();
-            void pump();
-          });
-          if (signal.aborted) return;
-        } catch { if (signal.aborted) return; }
-        subscriptionConnected = false;
-        renderStatus();
-        await new Promise(resolve => setTimeout(resolve, LIMITS.subscription_delay_ms * (attempt + 1)));
+          connection = await ensureBoard({ agentDir: getAgentDir(), parentId: ctx.sessionManager.getSessionId(), cwd, packageRoot: getPackageDir() });
+          if (signal.aborted || generation !== activeGeneration) return;
+          consumerId = randomUUID();
+          renderStatus();
+          void pump();
+        } catch {
+          if (signal.aborted || generation !== activeGeneration) return;
+          attempt += 1;
+          await delay(Math.min(RECONNECT_DELAY_MS_MAX, LIMITS.subscription_delay_ms * 2 ** Math.min(attempt, RECONNECT_BACKOFF_EXPONENT_MAX)), signal);
+          continue;
+        }
       }
-      if (!signal.aborted && connection === active) {
-        subscriptionConnected = false;
-        renderStatus();
-        ctx.ui.notify('Board connection closed. Workers continue independently; queued reports are retained. Reload or use /board reconnect.', 'warning');
+      const active = connection;
+      if (!active) { await delay(RECONNECT_DELAY_MS_MAX, signal); continue; }
+      const consumer = consumerId;
+      try {
+        await subscribe({ ...active, consumer }, signal, (event: Availability) => {
+          if (signal.aborted || generation !== activeGeneration || connection !== active || consumerId !== consumer) return;
+          pendingCount = event.pending;
+          agentIndicators = event.agents;
+          renderStatus();
+          void pump();
+        });
+        attempt = 0;
+      } catch {
+        if (signal.aborted || generation !== activeGeneration) return;
       }
-    })();
+      if (signal.aborted || generation !== activeGeneration) return;
+      connection = undefined;
+      pendingCount = undefined;
+      agentIndicators = undefined;
+      inflight = [];
+      waiting = [];
+      pumping = false;
+      wakePending = false;
+      renderStatus();
+      attempt += 1;
+      await delay(Math.min(RECONNECT_DELAY_MS_MAX, LIMITS.subscription_delay_ms * 2 ** Math.min(attempt, RECONNECT_BACKOFF_EXPONENT_MAX)), signal);
+    }
   }
   function findBinding(ctx: ExtensionContext): { parentId: string; cwd: string } | undefined {
     const branch = ctx.sessionManager.getBranch();
@@ -206,24 +225,9 @@ export default function messageBoard(pi: ExtensionAPI): void {
     try { await attaching; }
     finally { attaching = undefined; }
   }
-  async function execute(action: SubagentAction, parameters: SubagentParameters, callId: string, ctx: ExtensionContext): Promise<CommandResult> {
-    await ensureAttached(ctx);
-    if (action === 'reconnect') {
-      const cwd = connection!.configuration.cwd;
-      generation += 1;
-      inflight = [];
-      waiting = [];
-      pumping = false;
-      wakePending = false;
-      controller?.abort();
-      agentDashboard.dispose();
-      agentIndicators = undefined;
-      connection = undefined;
-      await new Promise(resolve => setTimeout(resolve, 100));
-      await attach(ctx, cwd);
-      return { reconnected: true };
-    }
-    const active = connection!;
+  async function sendAction(action: SubagentAction, parameters: SubagentParameters, callId: string, ctx: ExtensionContext): Promise<CommandResult> {
+    const active = connection;
+    if (!active) throw new Error('Board is reconnecting; reports remain stored');
     const result = await request<CommandResult>(active, action, {
       ...parameters, commandId: digest(callId),
       ...(action === 'ack' ? { consumer: consumerId } : {}),
@@ -239,26 +243,24 @@ export default function messageBoard(pi: ExtensionAPI): void {
       renderStatus();
       void pump();
     }
-    if (action === 'stop') {
-      controller?.abort();
-      connection = undefined;
-      boardExpected = false;
-      inflight = [];
-      waiting = [];
-      deliveryEnabled = false;
-      pendingCount = undefined;
-      subscriptionConnected = false;
-      deliveryStalled = false;
-      agentIndicators = undefined;
-      renderStatus();
-    }
-    return action === 'status' ? { ...result, deliveryMode: deliveryEnabled ? 'running' : 'paused' } : result;
+    return result;
   }
-
+  async function execute(action: SubagentAction, parameters: SubagentParameters, callId: string, ctx: ExtensionContext): Promise<CommandResult> {
+    await ensureAttached(ctx);
+    try { return await sendAction(action, parameters, callId, ctx); }
+    catch (error) {
+      const connectionFailure = error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError');
+      if (!connectionFailure || ctx.signal?.aborted) throw error;
+      const cwd = connection?.configuration.cwd;
+      if (!cwd) throw error;
+      await attach(ctx, cwd);
+      return sendAction(action, parameters, callId, ctx);
+    }
+  }
   pi.registerTool({
     name: 'subagent', label: 'Subagent board',
     ...boardToolRenderers('subagent'),
-    description: 'Parent-only RPC delegation and durable upward message board. The board initializes automatically on first use and report delivery is always live; no init, continue, or pause step. delegate/instruct need task, scope, acceptance. Delegation returns immediately. respond uses eventId and answer; ack uses delivered ids. status inspects state; cancel stops one job, stop stops this board. Never delegate code review. Inspect uncertain outcomes before retrying.',
+    description: 'Parent-only RPC delegation and durable upward message board. The board initializes automatically on first use and report delivery is always live; no init, continue, or pause step. delegate/instruct need task, scope, acceptance. Delegation returns immediately. respond uses eventId and answer; ack uses delivered ids. status inspects state; cancel stops one job. Never delegate code review. Inspect uncertain outcomes before retrying.',
     exposure: 'model-only',
     parameters: Type.Object({
       action: Type.Union(SUBAGENT_ACTIONS.map(value => Type.Literal(value))),
@@ -280,12 +282,12 @@ export default function messageBoard(pi: ExtensionAPI): void {
     },
   });
   pi.registerCommand('board', {
-    description: 'Inspect agents/status, reconnect, or stop the worker board',
+    description: 'Inspect agents or status of the worker board',
     handler: async (arguments_, ctx) => {
       const action = arguments_.trim() || 'status';
       if (action === 'agents') { await agentDashboard.showRoster(); return; }
-      if (!['status', 'reconnect', 'stop'].includes(action)) {
-        ctx.ui.notify('Use /board agents, /board status, /board reconnect, /board stop.', 'warning');
+      if (action !== 'status') {
+        ctx.ui.notify('Use /board agents or /board status.', 'warning');
         return;
       }
       try { const selected = subagentAction(action); ctx.ui.notify(JSON.stringify(await execute(selected, { action: selected }, randomUUID(), ctx)), 'info'); }
@@ -295,32 +297,29 @@ export default function messageBoard(pi: ExtensionAPI): void {
   pi.on('session_start', async (_event, ctx) => {
     agentDashboard.dispose();
     agentIndicators = undefined;
-    boardExpected = false;
     context = ctx;
     generation += 1;
-    deliveryEnabled = false;
+    controller?.abort();
+    connection = undefined;
     renderStatus();
     const binding = findBinding(ctx);
     if (binding) {
       try { await attach(ctx, binding.cwd); }
-      catch { renderStatus(); ctx.ui.notify('Board could not reconnect. Its stored reports were not removed.', 'warning'); }
+      catch { renderStatus(); }
     }
   });
   pi.on('session_shutdown', () => {
     agentDashboard.dispose();
     agentIndicators = undefined;
-    boardExpected = false;
     generation += 1;
     controller?.abort();
+    controller = undefined;
     connection = undefined;
     context = undefined;
     inflight = [];
     waiting = [];
-    deliveryEnabled = false;
     attaching = undefined;
     pendingCount = undefined;
-    subscriptionConnected = false;
-    deliveryStalled = false;
     pumping = false;
     wakePending = false;
   });

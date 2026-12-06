@@ -277,7 +277,6 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
     return { acknowledged: ids };
   }
   if (body.action === 'retry') { store.retry(); notify(); return { retryEnabled: true }; }
-  if (body.action === 'stop') { setTimeout(() => stop(0), 50); return { stopping: true }; }
   const commandId = identifier(body.commandId);
   const fingerprint = digest(JSON.stringify(body));
   const remembered = store.remembered(commandId, fingerprint);

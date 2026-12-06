@@ -14,7 +14,7 @@ const { Container, TuiMainScreen, TuiAltScreen, stripTerminalSequences, visibleW
 const themeModule = await import(pathToFileURL(join(packageRoot, 'dist/modes/interactive/theme/theme.js')).href);
 const { InteractiveMode } = await import(pathToFileURL(join(packageRoot, 'dist/modes/interactive/interactive-mode.js')).href);
 themeModule.initTheme('dark');
-const view = { attached: true, connected: true, deliveryEnabled: false, stalled: false, pending: 1, agents: [{ ordinal: 1, state: 'working' }, { ordinal: 3, state: 'blocked' }] };
+const view = { pending: 1, agents: [{ ordinal: 1, state: 'working' }, { ordinal: 3, state: 'blocked' }] };
 
 async function waitFor(check) {
   const attemptsMax = 100;
@@ -78,8 +78,8 @@ for (const TuiConstructor of [TuiMainScreen, TuiAltScreen]) test(`actual Pi ${Tu
     dashboard.update(ctx, saturated);
     tui.renderNow(true);
     assert.equal(tui.hasOverlay(), false, 'The default rail must never float over chat');
-    assert.equal(plain(above).filter(line => line.includes('agents /')).length, 1);
-    assert.match(plain(above).join('\n'), /paused/);
+    assert.equal(plain(above).filter(line => line.includes('agents')).length, 1);
+    assert.match(plain(above).join('\n'), /agents/);
     terminal.input('x');
     assert.deepEqual(keys, ['x']);
     assert.match(plain(tui).join('\n'), /Native tokens\/context\/cost footer\nMy PA connected/);
@@ -91,8 +91,6 @@ for (const TuiConstructor of [TuiMainScreen, TuiAltScreen]) test(`actual Pi ${Tu
     terminal.input('\x1b[F');
     tui.renderNow(true);
     assert.ok(terminal.writes.some(write => stripTerminalSequences(write).includes('agent28')), 'The native compositor must paint the final agent after scrolling');
-    dashboard.update(ctx, { ...saturated, deliveryEnabled: true });
-    assert.match(plain(above).join('\n'), /live/);
     terminal.columns = 38;
     terminal.rows = 8;
     tui.renderNow(true);
@@ -112,20 +110,20 @@ for (const TuiConstructor of [TuiMainScreen, TuiAltScreen]) test(`actual Pi ${Tu
     await opened;
     terminal.input('z');
     assert.deepEqual(answers, ['z'], 'Disposing this dashboard must not close/unfocus another dialog');
-    assert.equal(plain(above).filter(line => line.includes('agents /')).length, 0);
+    assert.equal(plain(above).filter(line => line.includes('agents')).length, 0);
     assert.deepEqual(notices, []);
   } finally { dashboard.dispose(); dialog?.hide(); tui.stop(); }
 });
 
-test('summary retains off/paused/live/offline, warns on stalls, and never exceeds one bounded row', () => {
+test('summary shows agent counts or quiet state and never exceeds one bounded row', () => {
   const { tui } = terminalFixture();
   const panel = new AgentPanel(tui, themeModule.theme, view);
   try {
     for (const [patch, expected] of [
-      [{ attached: false }, /off/], [{ agents: [], pending: 0 }, /paused.*idle/],
-      [{ deliveryEnabled: true }, /live/], [{ connected: false }, /offline/],
-      [{ stalled: true }, /paused ! stalled/], [{ agents: undefined, pending: 10000 }, /10000 reports/],
-      [{ agents: undefined, pending: 0 }, /activity unknown/],
+      [{ agents: [], pending: 0 }, /agents.*idle/],
+      [{ agents: undefined, pending: undefined }, /agents.*idle/],
+      [{ agents: undefined, pending: 10000 }, /10000 reports/],
+      [{ agents: undefined, pending: 0 }, /agent metadata unavailable/],
       [{ agents: [{ ordinal: 1, state: 'error' }] }, /× 1/],
       [{ agents: [{ ordinal: 1, state: 'interrupted' }] }, /\? 1/],
       [{ agents: [{ ordinal: 1, state: 'stopped' }] }, /− 1/],
@@ -136,12 +134,10 @@ test('summary retains off/paused/live/offline, warns on stalls, and never exceed
       assert.equal(lines.length, 1);
       assert.ok(visibleWidth(lines[0]) <= width, `Summary overflowed width ${width}`);
     }
-    panel.update({ ...view, connected: false });
-    assert.ok(!plain(panel)[0].includes('! 1'), 'Disconnected counts must not masquerade as fresh worker state');
   } finally { panel.dispose(); tui.stop(); }
 });
 
-test('native loader stops when blocked, offline or disposed; disposal leaves no render timer', { timeout: 10000 }, async () => {
+test('native loader stops when blocked or disposed; disposal leaves no render timer', { timeout: 10000 }, async () => {
   const { tui } = terminalFixture();
   let requests = 0;
   const requestRender = tui.requestRender.bind(tui);
@@ -151,7 +147,7 @@ test('native loader stops when blocked, offline or disposed; disposal leaves no 
   try {
     let initial = rendered();
     await waitFor(() => rendered() !== initial);
-    for (const patch of [{ agents: [{ ordinal: 1, state: 'blocked' }] }, { connected: false }]) {
+    for (const patch of [{ agents: [{ ordinal: 1, state: 'blocked' }] }]) {
       panel.update({ ...view, ...patch });
       initial = rendered();
       await delay(180);
@@ -232,19 +228,19 @@ test('dashboard handles absent UI, a delayed factory after disposal, rejected de
     assert.equal(notices, 1);
   } finally { dashboard.dispose(); fixture.tui.stop(); }
 });
-test('saturated board uses one summary row and retains the paused indicator while idle', () => {
+test('saturated board uses one summary row and shows idle when quiet', () => {
   const { tui } = terminalFixture();
-  const panel = new AgentPanel(tui, themeModule.theme, { ...view, deliveryEnabled: false,
+  const panel = new AgentPanel(tui, themeModule.theme, { ...view,
     agents: Array.from({ length: 32 }, (_, index) => ({ ordinal: index + 1, state: index < 2 ? 'working' : index < 4 ? 'blocked' : 'ready' })) });
   try {
     const lines = panel.render(100).map(stripTerminalSequences);
     assert.equal(lines.length, 1, 'Agent count must never increase summary height');
-    assert.match(lines[0], /agents\s*\/\s*paused/);
+    assert.match(lines[0], /agents/);
     assert.match(lines[0], /! 2/);
     assert.match(lines[0], /✓ 28/);
     assert.ok(!lines[0].includes('agent1'));
-    panel.update({ ...view, deliveryEnabled: false, pending: 0, agents: [] });
-    assert.match(stripTerminalSequences(panel.render(100)[0]), /paused.*idle/);
+    panel.update({ ...view, pending: 0, agents: [] });
+    assert.match(stripTerminalSequences(panel.render(100)[0]), /agents.*idle/);
   } finally { panel.dispose(); tui.stop(); }
 });
 

@@ -5,15 +5,13 @@ import { LIMITS } from './protocol.ts';
 const DISPLAY_CHARS_MAX = LIMITS.response_bytes * 2;
 const CONTENT_BLOCKS_MAX = 128;
 const JOB_ID_CHARS = 8;
-const ACTIONS = new Set(['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'reconnect', 'cancel', 'stop']);
+const ACTIONS = new Set(['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'cancel']);
 const KINDS = new Set(['progress', 'needs_decision', 'result', 'failed']);
 const FALLBACK = 'Result received · expand for details';
 
 interface BoardToolDetails {
   jobs?: unknown;
   pending?: unknown;
-  reconnected?: unknown;
-  stopping?: unknown;
   retryEnabled?: unknown;
   cancellationRequested?: unknown;
   acknowledged?: unknown;
@@ -73,8 +71,6 @@ function summary(action: unknown, details: BoardToolDetails): string {
     const warnings = `${failed ? `${failed} failed · ` : ''}${interrupted ? `${interrupted} interrupted · ` : ''}`;
     return `${details.jobs.length} jobs · ${warnings}${working} working · ${cancelled} cancelled · ${pending} reports pending`;
   }
-  if (action === 'reconnect' && details.reconnected === true) return 'Board reconnected';
-  if (action === 'stop' && details.stopping === true) return 'Board stop requested';
   if (action === 'retry' && details.retryEnabled === true) return 'Delivery retry enabled';
   if (action === 'cancel' && typeof details.cancellationRequested === 'string') return 'Cancellation requested';
   if (action === 'ack' && Array.isArray(details.acknowledged) && details.acknowledged.length <= LIMITS.batch && details.acknowledged.every(id => typeof id === 'string')) {

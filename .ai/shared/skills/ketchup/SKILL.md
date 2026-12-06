@@ -16,7 +16,7 @@ Use the current conversation since the user's last substantive message before th
 
 Use evidence already available in this conversation and narrowly scoped read-only artifact checks when needed. If compaction or missing context prevents reconstruction, state what is unavailable instead of inventing continuity. Do not read unrelated session histories or databases.
 
-Respect human-controlled worker/report delivery. When delivery is paused, do not poll for reports, fetch worker state to bypass the pause, resume delivery, or acknowledge messages. Use only already delivered reports and label potentially stale state. Do not delegate a status investigation or review merely to prepare a catch-up.
+Respect human-controlled worker/report delivery. When reports are withheld, do not poll for them, fetch worker state to bypass the hold, or acknowledge messages. Use only already delivered reports and label potentially stale state. Do not delegate a status investigation or review merely to prepare a catch-up.
 
 Keep this turn read-only: no code or instruction edits, app launches, new jobs, report acknowledgements, branch changes, external messages, commits, or ticket updates. If a live status cannot be checked safely within the existing authorization, say it is unverified.
 

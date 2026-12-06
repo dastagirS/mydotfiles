@@ -172,8 +172,6 @@ export interface CommandResult {
   cancellationRequested?: string;
   acknowledged?: string[];
   retryEnabled?: boolean;
-  stopping?: boolean;
-  reconnected?: boolean;
   job?: Job | undefined;
   events?: ClaimedEvent[];
   delivery?: string;
@@ -183,7 +181,6 @@ export interface CommandResult {
   pending?: number;
   stalled?: boolean;
   agents?: AgentIndicator[];
-  deliveryMode?: string;
 }
 
 export interface WorkerCredentials {

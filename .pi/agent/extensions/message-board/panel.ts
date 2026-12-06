@@ -10,10 +10,6 @@ const ROSTER_WIDTH_MIN = 24;
 const WIDGET_KEY = 'message-board';
 
 export type AgentView = {
-  attached: boolean;
-  connected: boolean;
-  deliveryEnabled: boolean;
-  stalled: boolean;
   pending: number | undefined;
   agents: AgentIndicator[] | undefined;
 };
@@ -39,44 +35,35 @@ export class AgentPanel implements Component {
   update(view: AgentView): void {
     if (this.disposed) return;
     this.view = view;
-    const spinning = view.attached && view.connected && view.agents?.slice(0, LIMITS.jobs).some(agent => agent.state === 'working');
+    const spinning = view.agents?.slice(0, LIMITS.jobs).some(agent => agent.state === 'working');
     if (spinning && !this.loader) this.loader = new Loader(this.tui, frame => { this.frame = frame; return frame; }, text => text, '');
     if (!spinning && this.loader) { this.loader.stop(); this.loader = undefined; }
     this.tui.requestRender();
   }
-  protected mode(): string {
-    if (!this.view.attached) return this.theme.fg('muted', 'off');
-    const delivery = this.view.deliveryEnabled ? this.theme.fg('success', 'live') : this.theme.fg('warning', 'paused');
-    return this.view.connected ? delivery : delivery + this.theme.fg('error', ' · offline');
-  }
   render(width: number): string[] {
     if (this.disposed || width <= 0) return [];
-    let header = this.theme.fg('muted', 'agents / ') + this.mode();
-    if (this.view.attached && this.view.stalled) header += this.theme.fg('warning', ' ! stalled');
+    const header = this.theme.fg('muted', 'agents');
     const counts = new Map<string, number>();
     for (const agent of (this.view.agents ?? []).slice(0, LIMITS.jobs)) counts.set(agent.state, (counts.get(agent.state) ?? 0) + 1);
     const metrics: string[] = [];
-    if (this.view.attached && this.view.connected) {
-      const states: AgentState[] = ['error', 'interrupted', 'blocked', 'working', 'ready', 'stopped', 'idle'];
-      for (const state of states) {
-        const count = counts.get(state);
-        if (count) metrics.push(this.theme.fg(STATES[state].color, `${state === 'working' ? this.frame : STATES[state].icon} ${count}`));
-      }
+    const states: AgentState[] = ['error', 'interrupted', 'blocked', 'working', 'ready', 'stopped', 'idle'];
+    for (const state of states) {
+      const count = counts.get(state);
+      if (count) metrics.push(this.theme.fg(STATES[state].color, `${state === 'working' ? this.frame : STATES[state].icon} ${count}`));
     }
-    if (!metrics.length && this.view.attached) {
-      let label = 'idle';
-      if (!this.view.connected || this.view.agents === undefined) label = 'activity unknown';
+    if (!metrics.length) {
+      let label = this.view.pending === undefined ? 'idle' : 'agent metadata unavailable';
+      if (this.view.agents !== undefined) label = 'idle';
       if (this.view.pending) label = `${this.view.pending} reports`;
       metrics.push(this.theme.fg('muted', label));
     }
     let right = metrics.join('  ');
     const available = Math.max(0, width - visibleWidth(header) - 2);
     if (visibleWidth(right) > available) {
-      // Never silently drop a later error/count on narrow terminals.
       right = truncateToWidth(right, available);
     }
-    header = truncateToWidth(header, width);
-    return [header + ' '.repeat(Math.max(0, width - visibleWidth(header) - visibleWidth(right))) + right];
+    const clipped = truncateToWidth(header, width);
+    return [clipped + ' '.repeat(Math.max(0, width - visibleWidth(clipped) - visibleWidth(right))) + right];
   }
   invalidate(): void {}
   dispose(): void {
@@ -111,17 +98,17 @@ export class AgentRoster extends AgentPanel {
     const agents = (this.view.agents ?? []).slice(0, LIMITS.jobs).sort((source, target) => STATES[source.state].priority - STATES[target.state].priority || source.ordinal - target.ordinal);
     this.offset = Math.min(this.offset, Math.max(0, agents.length - this.rowsVisible()));
     const countLabel = this.view.agents === undefined ? '' : ` ${agents.length}`;
-    const lines = [border('┌', '┐'), row(` Agents${countLabel} / ${this.mode()}${!this.view.connected && agents.length ? ' · last known' : ''}`)];
+    const lines = [border('┌', '┐'), row(` Agents${countLabel}`)];
     if (!agents.length) {
-      const label = this.view.agents === undefined && this.view.attached
-        ? ` ${this.view.pending ?? '?'} reports; agent metadata unavailable` : ' No agents to display';
+      const label = this.view.agents === undefined && this.view.pending !== undefined
+        ? ` ${this.view.pending} reports; agent metadata unavailable` : ' No agents to display';
       lines.push(row(label));
     }
     for (const agent of agents.slice(this.offset, this.offset + this.rowsVisible())) {
       const state = STATES[agent.state];
-      const icon = agent.state === 'working' && this.view.connected ? this.frame : state.icon;
+      const icon = agent.state === 'working' ? this.frame : state.icon;
       const name = ` ${this.theme.fg(state.color, icon)} agent${agent.ordinal}`;
-      const label = this.theme.fg(this.view.connected ? state.color : 'muted', state.label);
+      const label = this.theme.fg(state.color, state.label);
       const gap = Math.max(1, inside - visibleWidth(name) - visibleWidth(label) - 1);
       lines.push(row(name + ' '.repeat(gap) + label + ' '));
     }

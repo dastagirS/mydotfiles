@@ -11,9 +11,9 @@ Use the `subagent` tool, not ad hoc Pi subprocess scripts, terminal scraping, or
 
 Use the `subagent` tool directly. The first call initializes the board in the session's working directory and records the binding; later calls, reloads, and resumes reuse it. There is no separate init step, no directory argument, and no workspace creation. A new session starts without a board until its first use.
 
-Report delivery is live from initialization. Worker reports can start a parent turn without a human command. There is no continue or pause command. Bound workers keep their normal runtime deadline.
+Report delivery is live from initialization. Worker reports can start a parent turn without a human command. There is no continue, pause, reconnect, or stop command. A dropped connection reconnects automatically. Bound workers keep their normal runtime deadline.
 
-The worker rail above the editor stays visible and shows `agents / off` before first use, then `live`, plus aggregate state counts. `!` means decisions, `✓` means results awaiting verification. `/board agents` opens the on-demand roster; `/board status` inspects details; `/board reconnect` restores a lost connection; `/board stop` ends this board and its workers. Inspection does not consume reports or call the model.
+The worker rail above the editor stays visible and shows `agents` plus aggregate state counts. `!` means decisions, `✓` means results awaiting verification. `/board agents` opens the on-demand roster; `/board status` inspects details. Inspection does not consume reports or call the model.
 
 Workspace management is separate. Do not create, initialize, delete, or garbage-collect Rift workspaces as a side effect of delegation. If a task needs a separate workspace, arrange it through the worktrees skill and the user's approvals, then pass its path.
 
@@ -47,19 +47,19 @@ After processing or explicitly deferring a delivered batch, use `action: "ack"` 
 
 Replies are asynchronous. Workers never need to hold a blocking ask open. The service routes a response only to the originating worker and assignment. Do not guess recipients or RPC request IDs.
 
-## Instruct, cancel, or stop
+## Instruct or cancel
 
 Use `action: "instruct"` with `jobId`, a new `task`, and appropriate `scope`/`acceptance` only after status says that worker is idle. This creates a new assignment revision in the same worker conversation; its working directory and model settings stay fixed. Questions answered with `respond` do not require a new assignment.
 
-Use `action: "cancel"` with the specific `jobId` to stop a worker, including an idle worker that is no longer needed. Transcripts and board evidence are preserved. Use `action: "stop"` only when intentionally ending this board and all its workers. No workspace is removed by either action.
+Use `action: "cancel"` with the specific `jobId` to stop a worker, including an idle worker that is no longer needed. Transcripts and board evidence are preserved. No workspace is removed.
 
-`/board agents`, `/board status`, `/board reconnect`, and `/board stop` are human command shortcuts. Inspection is for exceptions and deliberate review, not routine model-driven polling. `action: "retry"` resets the bounded delivery-attempt budget for unleased reports; it does not change the live delivery state. Inspect existing actions before doing so.
+`/board agents` and `/board status` are human command shortcuts. Inspection is for exceptions and deliberate review, not routine model-driven polling. `action: "retry"` resets the bounded delivery-attempt budget for unleased reports. Inspect existing actions before doing so.
 
 ## Recovery and limits
 
 The inbox uses stable IDs and explicit acknowledgement. Delivery is at least once, not an exactly-once guarantee for model actions. Replayed events must not cause duplicate external actions or repeated delegation. If a command times out, inspect status before resubmitting it; acceptance does not prove execution.
 
-Parent reload/disconnection does not kill managed workers. A resume or reload reconnects an existing binding and restores live delivery. Coordinator loss interrupts RPC control: stored messages survive, but workers are not automatically relaunched and tasks are not silently replayed. Resume/reconnect, inspect the recorded state, then explicitly decide how to continue.
+Parent reload/disconnection does not kill managed workers. A resume or reload reconnects an existing binding and restores live delivery; lost subscriptions reconnect automatically. Coordinator loss interrupts RPC control: stored messages survive, but workers are not automatically relaunched and tasks are not silently replayed. Resume, inspect the recorded state, then explicitly decide how to continue.
 
 Workers keep normal Pi tools, skills, project context, and MCP support except this parent-only skill and delegation interface. Their role-bound reporting capability cannot address peers or start more managed workers. Unrestricted shell and filesystem access remain available, so independent agent spawning cannot be technically ruled out; the appended role prompt prohibits it. This is orchestration discipline, not an OS security boundary.
 
