@@ -1,3 +1,9 @@
+## No Comments
+
+Write no comments in code you add or change. Existing comments are not permission; leave unrelated ones alone. Rename, extract, type, or simplify code instead of explaining it.
+
+No narration, TODOs, banners, parameter docs, rationale, or "why" comments. Allowed only: legal or license headers, `// prettier-ignore`, style-only lint suppressions, public API doc comments, and issue or RFC links. Check the diff and remove every other added comment. A comment outside this list is a defect.
+
 ## Safety
 
 When writing code:
@@ -6,7 +12,7 @@ When writing code:
 - During implementation, debugging, and testing, add assertions wherever arguments, state, pre/postconditions, invariants, or results could meaningfully fail. Check before and after risky operations where useful. No numerical quotas, tautologies, or checks already guaranteed by types.
 - Before finishing, preserve useful assertion coverage in tests and remove temporary assertions from production code. Keep necessary runtime validation and explicit error handling in production; never remove those as assertion cleanup.
 - Handle all errors. 92% of catastrophic failures come from unhandled non-fatal errors.
-- Always say why: explain rationale, not just what.
+- Always explain rationale in the response, never in code comments.
 
 ### Temporary artifacts
 
@@ -52,17 +58,6 @@ When writing code:
 - Bad: `const backgroundColor = colors.surfaceColor;` followed only by `backgroundColor: backgroundColor`.
 - Good: `backgroundColor: colors.surfaceColor`.
 
-#### Comments
-- Default: no comments. Delete narration, banners, commented-out code, workaround sermons, and long justifications. Doubt means delete.
-- Keep only:
-  - Legal or license headers.
-  - Non-obvious behavior forced by an external dependency, platform, vendor, or protocol we cannot reshape. If the surprise is in our own code, delete the comment and mark the exact symbol `MUST KILL` for rename, extraction, typing, or restructuring that makes the behavior obvious.
-  - `// prettier-ignore`.
-  - Lint suppressions only when the rule is faulty, pedantic, or style-only. If it protects real bugs, correctness, or safety, delete the suppression and mark the guilty symbol `MUST KILL`.
-  - Doc comments that define a public API contract.
-  - Issue or RFC links explaining a constraint code cannot express.
-- A long justification without a proven exception is a confession. Kill it and mark the exact symbol `MUST KILL`. Do not polish it into a shorter alibi.
-
 ### Detailed Code Diffs
 - When presenting new features, fixes, implementation plans, or architectural changes, show detailed implementation diffs rather than hand-wavy summaries.
 - Use diff-formatted blocks with file paths and unified-diff hunk headers showing line numbers; include enough surrounding context to make each change understandable.
@@ -106,7 +101,7 @@ Format: `<type>(<scope>): <description>`
 - `<scope>`: affected package in a monorepo; omit outside monorepos.
 - `<description>`: short, at most three lines including any body, lower case, no trailing period.
 
-1. **Static analysis:** run the relevant existing lint, type, compiler/build, and formatting checks against the intended changes. Do not install new tooling or silently apply unrelated fixes.
+1. **Static analysis:** run the relevant existing lint, type, compiler/build, and formatting checks against the intended changes. Also inspect the diff for added comments that fall outside the No Comments exceptions. Do not install new tooling or silently apply unrelated fixes.
 2. **Verification:** run focused tests and exercise the actual behavior where practical. Follow the regression-testing rules above. Distinguish real-application evidence from unit tests, mocks, and static inspection; state what remains unverified.
 3. **Code-review skill:** use the code-review skill in the current session to review the exact intended commit diff, affected files, and relevant callers/tests. Do not infer safety from the diff alone. Substantiate findings with severity, file/line references, the concrete failure scenario and impact, and supporting evidence. Separate confirmed issues from unverified risks.
 4. **Triage:** directly fix only tiny, mechanical issues within the reviewed scope that demonstrably preserve application behavior, following the code-review skill's triage boundaries. Rerun affected static checks, verification, and code review after fixes. If a finding needs a larger fix, changes behavior, has uncertain effects, or otherwise requires a user decision, stop before implementing that fix or committing and report the finding, evidence, and decision needed. Do not broaden scope, weaken checks, or repeatedly retry a blocked approach.
