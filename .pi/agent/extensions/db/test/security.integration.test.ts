@@ -103,12 +103,12 @@ test('database security matrix', { skip: !enabled }, async () => {
     await mkdir(join(root, 'db'), { recursive: true });
     const configPath = join(root, 'db', 'config.json');
     await writeFile(configPath, JSON.stringify({ profiles: {
-      pg_ro: { engine: 'postgres', host: '127.0.0.1', port: pgPort, database: 'pi_db', username: 'postgres', password: 'pi_test_pw', readOnly: true, idleTimeoutMinutes: 2 },
-      pg_rw: { engine: 'postgres', host: '127.0.0.1', port: pgPort, database: 'pi_db', username: 'postgres', password: 'pi_test_pw', readOnly: false, idleTimeoutMinutes: 2 },
-      my_ro: { engine: 'mysql', host: '127.0.0.1', port: myPort, database: 'pi_db', username: 'root', password: 'pi_test_pw', readOnly: true, idleTimeoutMinutes: 2 },
-      my_rw: { engine: 'mysql', host: '127.0.0.1', port: myPort, database: 'pi_db', username: 'root', password: 'pi_test_pw', readOnly: false, idleTimeoutMinutes: 2 },
-      rd_ro: { engine: 'redis', host: '127.0.0.1', port: rdPort, database: 0, readOnly: true, idleTimeoutMinutes: 2 },
-      rd_rw: { engine: 'redis', host: '127.0.0.1', port: rdPort, database: 0, readOnly: false, idleTimeoutMinutes: 2 },
+      pg_ro: { url: `postgresql://postgres:pi_test_pw@127.0.0.1:${pgPort}/pi_db`, readOnly: true, idleTimeoutMinutes: 2 },
+      pg_rw: { url: `postgresql://postgres:pi_test_pw@127.0.0.1:${pgPort}/pi_db`, readOnly: false, idleTimeoutMinutes: 2 },
+      my_ro: { url: `mysql://root:pi_test_pw@127.0.0.1:${myPort}/pi_db`, readOnly: true, idleTimeoutMinutes: 2 },
+      my_rw: { url: `mysql://root:pi_test_pw@127.0.0.1:${myPort}/pi_db`, readOnly: false, idleTimeoutMinutes: 2 },
+      rd_ro: { url: `redis://127.0.0.1:${rdPort}/0`, readOnly: true, idleTimeoutMinutes: 2 },
+      rd_rw: { url: `redis://127.0.0.1:${rdPort}/0`, readOnly: false, idleTimeoutMinutes: 2 },
     } }), { mode: 0o600 });
     await chmod(configPath, 0o600);
 

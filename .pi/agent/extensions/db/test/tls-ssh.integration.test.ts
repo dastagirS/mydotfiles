@@ -74,11 +74,13 @@ test('TLS Postgres through a pinned SSH tunnel', { skip: !enabled }, async () =>
     const tunnel = await openTunnel(sshProfile, postgresIp, 5432, join(ssh, 'known_hosts.json'), ctx);
     try {
       const tls = await loadTlsFiles({ caFile: join(certs, 'client-ca.crt'), serverName: 'localhost' });
-      const session = await createPostgresSession({
-        name: 'secure', source: 'global', engine: 'postgres', host: postgresIp, port: 5432, database: 'pi_db', username: 'postgres', password: 'pi_test_pw', readOnly: false, idleTimeoutMinutes: 5,
-      }, '127.0.0.1', tunnel.port, tls);
+      const profile = { name: 'secure', source: 'global' as const, engine: 'postgres' as const, host: postgresIp, port: 5432, database: 'pi_db', username: 'postgres', password: 'pi_test_pw', readOnly: false, idleTimeoutMinutes: 5 };
+      const session = await createPostgresSession(profile, '127.0.0.1', tunnel.port, tls);
       assert.deepEqual((await session.queryPage('SELECT 1 AS secure', 1, new AbortController().signal)).rows, [{ secure: 1 }]);
       await session.close();
+      const plaintext = await createPostgresSession(profile, '127.0.0.1', tunnel.port, undefined);
+      assert.deepEqual((await plaintext.queryPage('SELECT 1 AS plaintext', 1, new AbortController().signal)).rows, [{ plaintext: 1 }]);
+      await plaintext.close();
     } finally {
       await tunnel.close();
     }

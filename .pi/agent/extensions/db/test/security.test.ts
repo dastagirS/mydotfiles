@@ -15,6 +15,10 @@ interface ToolOutcome {
   structuredContent?: { rows?: { [key: string]: unknown }[]; path?: string; action?: string };
 }
 
+function sqliteUrl(path: string): string {
+  return `sqlite://${path}`;
+}
+
 function fakeContext(root: string, decision: 'approve' | 'deny', approvals: string[]): ExtensionContext {
   const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text, bold: (text: string) => text, getBgAnsi: (_color: string) => '\u001b[48;5;236m' } as unknown as Theme;
   const tui = { terminal: { rows: 30 }, requestRender: () => undefined } as unknown as TUI;
@@ -52,8 +56,8 @@ test('SQLite read-only and writable profiles fail closed across write shapes', a
     await mkdir(join(root, 'db'), { recursive: true });
     const configPath = join(root, 'db', 'config.json');
     await writeFile(configPath, JSON.stringify({ profiles: {
-      ro: { engine: 'sqlite', path: database, readOnly: true, idleTimeoutMinutes: 2 },
-      rw: { engine: 'sqlite', path: database, readOnly: false, idleTimeoutMinutes: 2 },
+      ro: { url: sqliteUrl(database), readOnly: true, idleTimeoutMinutes: 2 },
+      rw: { url: sqliteUrl(database), readOnly: false, idleTimeoutMinutes: 2 },
     } }), { mode: 0o600 });
     await chmod(configPath, 0o600);
 

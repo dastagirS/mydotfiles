@@ -13,6 +13,10 @@ async function writeConfig(path: string, value: unknown, mode = 0o600): Promise<
   await chmod(path, mode);
 }
 
+function sqliteUrl(path: string): string {
+  return `sqlite://${path}`;
+}
+
 test('loads and merges global and trusted project profiles', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-db-config-'));
   try {
@@ -20,15 +24,16 @@ test('loads and merges global and trusted project profiles', async () => {
     await writeConfig(paths.global, {
       sshProfiles: { bastion: { host: 'bastion', username: 'deploy', auth: { type: 'password', password: '${SSH_PASSWORD}' } } },
       profiles: {
-        prod: { engine: 'postgres', host: 'db.internal', username: 'app', password: '${DB_PASSWORD}', tls: TLS },
+        prod: { url: 'postgresql://app:${DB_PASSWORD}@db.internal:5432/app?ssl=true', tls: TLS },
       },
     });
     await writeConfig(paths.project, {
-      profiles: { prod: { engine: 'postgres', host: 'project-db', username: 'app', password: '${DB_PASSWORD}', tls: TLS } },
+      profiles: { prod: { url: 'postgresql://app:${DB_PASSWORD}@project-db:5432/app?ssl=true' } },
     });
     const config = await loadConfig(root, root, true);
     assert.equal(config.profiles.get('prod')?.host, 'project-db');
     assert.equal(config.profiles.get('prod')?.source, 'project');
+    assert.equal(config.profiles.get('prod')?.password, '${DB_PASSWORD}');
     assert.equal(config.sshProfiles.get('bastion')?.source, 'global');
     assert.equal(config.profiles.get('prod')?.readOnly, true);
     assert.equal(config.profiles.get('prod')?.idleTimeoutMinutes, 5);
@@ -41,8 +46,8 @@ test('ignores untrusted project config', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-db-config-'));
   try {
     const paths = configPaths(root, root);
-    await writeConfig(paths.global, { profiles: { prod: { engine: 'sqlite', path: join(root, 'db.sqlite') } } });
-    await writeConfig(paths.project, { profiles: { prod: { engine: 'sqlite', path: join(root, 'other.sqlite') } } });
+    await writeConfig(paths.global, { profiles: { prod: { url: sqliteUrl(join(root, 'db.sqlite')) } } });
+    await writeConfig(paths.project, { profiles: { prod: { url: sqliteUrl(join(root, 'other.sqlite')) } } });
     const config = await loadConfig(root, root, false);
     assert.equal(config.profiles.get('prod')?.path, join(root, 'db.sqlite'));
   } finally {
@@ -54,29 +59,71 @@ test('rejects insecure global permissions and project inline secrets', async () 
   const root = await mkdtemp(join(tmpdir(), 'pi-db-config-'));
   try {
     const paths = configPaths(root, root);
-    await writeConfig(paths.global, { profiles: { local: { engine: 'sqlite', path: join(root, 'db.sqlite') } } }, 0o644);
+    await writeConfig(paths.global, { profiles: { local: { url: sqliteUrl(join(root, 'db.sqlite')) } } }, 0o644);
     await assert.rejects(() => loadConfig(root, root, true), /mode 0600/);
     await writeConfig(paths.global, {});
-    await writeConfig(paths.project, { profiles: { prod: { engine: 'postgres', host: 'db', username: 'app', password: 'secret', tls: TLS } } });
+    await writeConfig(paths.project, { profiles: { prod: { url: 'postgresql://app:secret@db/app', tls: TLS } } });
     await assert.rejects(() => loadConfig(root, root, true), /environment reference/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test('requires TLS for network databases and validates bounds', async () => {
+test('allows optional TLS only for loopback or SSH profiles and validates bounds', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-db-config-'));
   try {
     const paths = configPaths(root, root);
-    await writeConfig(paths.global, { profiles: { prod: { engine: 'postgres', host: 'db', username: 'app' } } });
+    await writeConfig(paths.global, { profiles: { prod: { url: 'postgresql://app@db/app' } } });
     await assert.rejects(() => loadConfig(root, root, false), /tls is required/);
-    await writeConfig(paths.global, {
-      profiles: { prod: { engine: 'postgres', host: 'db', username: 'app', tls: TLS, idleTimeoutMinutes: 1 } },
-    });
+    await writeConfig(paths.global, { profiles: { prod: { url: 'postgresql://app@db/app', tls: TLS, idleTimeoutMinutes: 1 } } });
     await assert.rejects(() => loadConfig(root, root, false), /idleTimeoutMinutes/);
-    await writeConfig(paths.global, { profiles: { prod: { engine: 'postgres', host: '127.0.0.1', username: 'app' } } });
+    await writeConfig(paths.global, { profiles: { prod: { url: 'postgresql://app@127.0.0.1/app' } } });
+    const loopback = await loadConfig(root, root, false);
+    assert.equal(loopback.profiles.get('prod')?.tls, undefined);
+    await writeConfig(paths.global, {
+      sshProfiles: { bastion: { host: 'bastion', username: 'deploy', auth: { type: 'privateKey', privateKeyPath: '/home/me/.ssh/id_ed25519' } } },
+      profiles: { prod: { url: 'postgresql://app@127.0.0.1/app', sshProfile: 'bastion' } },
+    });
+    const tunneled = await loadConfig(root, root, false);
+    assert.equal(tunneled.profiles.get('prod')?.tls, undefined);
+    await writeConfig(paths.global, {
+      sshProfiles: { bastion: { host: 'bastion', username: 'deploy', auth: { type: 'privateKey', privateKeyPath: '/home/me/.ssh/id_ed25519' } } },
+      profiles: { infloso: { url: 'jdbc:postgresql://postgres@localhost:5432/mydb', passwordFile: '/home/me/db-password', sshProfile: 'bastion' } },
+    });
+    const jdbc = await loadConfig(root, root, false);
+    assert.equal(jdbc.profiles.get('infloso')?.host, 'localhost');
+    assert.equal(jdbc.profiles.get('infloso')?.port, 5432);
+    assert.equal(jdbc.profiles.get('infloso')?.database, 'mydb');
+    assert.equal(jdbc.profiles.get('infloso')?.username, 'postgres');
+    assert.equal(jdbc.profiles.get('infloso')?.tls, undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('parses URL TLS flags and password files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-db-config-'));
+  try {
+    const paths = configPaths(root, root);
+    await writeConfig(paths.global, { profiles: {
+      implicit: { url: 'postgresql://app@db/app?ssl=true' },
+      explicit: { url: 'postgresql://app@db/app', tls: TLS },
+      rediss: { url: 'rediss://default:secret@redis/0' },
+      passwordFile: { url: 'postgresql://app@db/app', passwordFile: '/home/me/db-password', tls: TLS },
+    } });
     const config = await loadConfig(root, root, false);
-    assert.equal(config.profiles.get('prod')?.tls, undefined);
+    assert.deepEqual(config.profiles.get('implicit')?.tls, {});
+    assert.equal(config.profiles.get('explicit')?.tls?.caFile, TLS.caFile);
+    assert.deepEqual(config.profiles.get('rediss')?.tls, {});
+    assert.equal(config.profiles.get('passwordFile')?.passwordFile, '/home/me/db-password');
+    await assert.rejects(async () => {
+      await writeConfig(paths.global, { profiles: { conflict: { url: 'postgresql://app@db/app?ssl=false', tls: TLS } } });
+      await loadConfig(root, root, false);
+    }, /disables TLS/);
+    await assert.rejects(async () => {
+      await writeConfig(paths.global, { profiles: { both: { url: 'postgresql://app:secret@db/app', passwordFile: '/home/me/db-password' } } });
+      await loadConfig(root, root, false);
+    }, /both a URL password and passwordFile/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

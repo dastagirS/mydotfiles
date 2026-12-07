@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { CONFIG_DIR_NAME } from '@earendil-works/pi-coding-agent';
 import type { ConfigSource, DbEngine, DbProfile, LoadedConfig, SshAuth, SshProfile, TlsConfig } from './types.ts';
 import { DbToolError } from './types.ts';
+import { parseConnectionUrl } from './url.ts';
 
 const CONFIG_BYTES_MAX = 1024 * 1024;
 const SECRET_BYTES_MAX = 1024 * 1024;
@@ -120,49 +121,32 @@ function isLocalTransport(host: string | undefined): boolean {
 function readProfile(name: string, value: unknown, source: ConfigSource, label: string): DbProfile {
   if (!PROFILE_NAME.test(name)) fail(`${label} name must contain only letters, digits, dot, dash, or underscore.`);
   if (!isObject(value)) fail(`${label} must be an object.`);
-  assertKnownKeys(value, ['engine', 'host', 'port', 'database', 'path', 'username', 'password', 'passwordFile', 'readOnly', 'sshProfile', 'idleTimeoutMinutes', 'tls'], label);
-  const engine = readString(value.engine, `${label}.engine`);
-  if (engine !== 'postgres' && engine !== 'mysql' && engine !== 'sqlite' && engine !== 'redis') fail(`${label}.engine must be postgres, mysql, sqlite, or redis.`);
-  const password = readOptionalString(value.password, `${label}.password`);
-  assertNoInlineSecret(password, source, `${label}.password`);
+  assertKnownKeys(value, ['url', 'passwordFile', 'readOnly', 'sshProfile', 'idleTimeoutMinutes', 'tls'], label);
+  const url = parseConnectionUrl(readString(value.url, `${label}.url`), `${label}.url`);
+  assertNoInlineSecret(url.password, source, `${label}.url`);
   const passwordFile = readOptionalString(value.passwordFile, `${label}.passwordFile`);
-  if (password !== undefined && passwordFile !== undefined) fail(`${label} cannot set both password and passwordFile.`);
   if (passwordFile !== undefined && !isAbsolute(passwordFile)) fail(`${label}.passwordFile must be an absolute path.`);
-  const host = readOptionalString(value.host, `${label}.host`);
-  const port = readOptionalInteger(value.port, `${label}.port`, 1, 65535);
-  const databaseValue = value.database;
-  let database: string | number | undefined;
-  if (databaseValue !== undefined) {
-    if (engine === 'redis') {
-      database = readInteger(databaseValue, `${label}.database`, 0, 65535);
-    } else {
-      database = readString(databaseValue, `${label}.database`);
-    }
-  }
-  const path = readOptionalString(value.path, `${label}.path`);
-  if (engine !== 'sqlite' && path !== undefined) fail(`${label}.path is only valid for SQLite.`);
-  const username = readOptionalString(value.username, `${label}.username`);
+  if (url.password !== undefined && passwordFile !== undefined) fail(`${label} cannot set both a URL password and passwordFile.`);
   const readOnly = readOptionalBoolean(value.readOnly, `${label}.readOnly`) ?? true;
   const sshProfile = readOptionalString(value.sshProfile, `${label}.sshProfile`);
   const idleTimeoutMinutes = readOptionalInteger(value.idleTimeoutMinutes, `${label}.idleTimeoutMinutes`, 2, 5) ?? 5;
-  const tls = value.tls === undefined ? undefined : readTls(value.tls, `${label}.tls`);
-  if (engine === 'sqlite') {
-    if (!path) fail(`${label}.path is required for SQLite.`);
-    if (!isAbsolute(path)) fail(`${label}.path must be an absolute path.`);
-    if (host !== undefined || port !== undefined || tls !== undefined || database !== undefined) fail(`${label} SQLite cannot set host, port, database, or tls.`);
+  const tlsValue = value.tls === undefined ? undefined : readTls(value.tls, `${label}.tls`);
+  if (url.tlsRequested === false && tlsValue !== undefined) fail(`${label}.url disables TLS but ${label}.tls is set.`);
+  const tls = url.tlsRequested === true && tlsValue === undefined ? {} : tlsValue;
+  if (url.engine === 'sqlite') {
+    if (!url.path) fail(`${label}.url requires an absolute SQLite path.`);
+    if (passwordFile !== undefined) fail(`${label} SQLite cannot set passwordFile.`);
     if (sshProfile !== undefined) fail(`${label} SQLite cannot use SSH.`);
-    if (username !== undefined || password !== undefined || passwordFile !== undefined) fail(`${label} SQLite cannot set username or password.`);
-    return { name, source, engine, path, readOnly, idleTimeoutMinutes };
+    if (tls !== undefined) fail(`${label} SQLite cannot use TLS.`);
+    return { name, source, engine: url.engine, path: url.path, readOnly, idleTimeoutMinutes };
   }
-  if (!host) fail(`${label}.host is required for ${engine}.`);
-  const resolvedPort = port ?? DEFAULT_PORTS[engine];
-  if (engine === 'redis' && username === undefined && (password !== undefined || passwordFile !== undefined)) fail(`${label} Redis password requires username (use "default" for Redis 6+).`);
-  if (sshProfile !== undefined && host.startsWith('/')) fail(`${label} cannot use SSH with a Unix socket host.`);
-  if (host.startsWith('/') && tls !== undefined) fail(`${label} cannot use TLS with a Unix socket host.`);
-  if (tls === undefined && (sshProfile !== undefined || !isLocalTransport(host))) {
-    fail(`${label}.tls is required for TCP database connections outside loopback.`);
+  const host = url.host;
+  if (!host) fail(`${label}.url requires a host.`);
+  if (url.engine === 'redis' && url.username === undefined && (url.password !== undefined || passwordFile !== undefined)) fail(`${label} Redis password requires username (use "default" for Redis 6+).`);
+  if (tls === undefined && sshProfile === undefined && !isLocalTransport(host)) {
+    fail(`${label}.tls is required for TCP database connections outside loopback unless an SSH profile is used.`);
   }
-  return { name, source, engine, host, port: resolvedPort, database, username, password, passwordFile, readOnly, sshProfile, idleTimeoutMinutes, tls };
+  return { name, source, engine: url.engine, host, port: url.port ?? DEFAULT_PORTS[url.engine], database: url.database, username: url.username, password: url.password, passwordFile, readOnly, sshProfile, idleTimeoutMinutes, tls };
 }
 
 function readSshProfile(name: string, value: unknown, source: ConfigSource, label: string): SshProfile {

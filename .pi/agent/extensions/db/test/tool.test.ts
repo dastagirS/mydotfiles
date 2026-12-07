@@ -50,6 +50,7 @@ test('db tool and slash commands operate end to end on SQLite', async () => {
   process.env.PI_CODING_AGENT_DIR = root;
   try {
     const database = join(root, 'tool.sqlite');
+    const databaseUrl = `sqlite://${database}`;
     const { DatabaseSync } = await import('node:sqlite');
     const file = new DatabaseSync(database);
     file.exec('CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users(name) VALUES (\'a\'), (\'b\');');
@@ -57,8 +58,8 @@ test('db tool and slash commands operate end to end on SQLite', async () => {
     await mkdir(join(root, 'db'), { recursive: true });
     const configPath = join(root, 'db', 'config.json');
     await writeFile(configPath, JSON.stringify({ profiles: {
-      local: { engine: 'sqlite', path: database, readOnly: false, idleTimeoutMinutes: 2 },
-      locked: { engine: 'sqlite', path: database, readOnly: true, idleTimeoutMinutes: 2 },
+      local: { url: databaseUrl, readOnly: false, idleTimeoutMinutes: 2 },
+      locked: { url: databaseUrl, readOnly: true, idleTimeoutMinutes: 2 },
     } }), { mode: 0o600 });
     await chmod(configPath, 0o600);
 

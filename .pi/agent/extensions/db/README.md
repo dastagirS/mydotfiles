@@ -41,12 +41,7 @@ Project config: `<cwd>/.pi/db/config.json`, only loaded for trusted projects, no
   },
   "profiles": {
     "prod": {
-      "engine": "postgres",
-      "host": "db.internal",
-      "port": 5432,
-      "database": "app",
-      "username": "app_user",
-      "password": "${PROD_DB_PASSWORD}",
+      "url": "postgresql://app_user:${PROD_DB_PASSWORD}@db.internal:5432/app?ssl=true",
       "readOnly": true,
       "sshProfile": "bastion",
       "idleTimeoutMinutes": 5,
@@ -57,9 +52,14 @@ Project config: `<cwd>/.pi/db/config.json`, only loaded for trusted projects, no
         "serverName": "db.internal"
       }
     },
+    "bastion-db": {
+      "url": "postgresql://app_user:${PROD_DB_PASSWORD}@127.0.0.1:5432/app",
+      "readOnly": true,
+      "sshProfile": "bastion",
+      "idleTimeoutMinutes": 5
+    },
     "local": {
-      "engine": "sqlite",
-      "path": "/home/me/app/data.sqlite",
+      "url": "sqlite:///home/me/app/data.sqlite",
       "readOnly": false,
       "idleTimeoutMinutes": 2
     }
@@ -67,12 +67,16 @@ Project config: `<cwd>/.pi/db/config.json`, only loaded for trusted projects, no
 }
 ```
 
+- `url` is required. Supported schemes: `postgresql://`, `postgres://`, `mysql://`, `mariadb://`, `redis://`, `rediss://`, and `sqlite:///`. A `jdbc:` prefix is accepted.
+- URL usernames, passwords, and database names are percent-decoded by the extension.
+- The only query parameter is `ssl=true|false`. `rediss://` implies TLS. Unknown parameters are rejected.
 - `${ENV_VAR}` resolves environment values; `passwordFile`, `passphraseFile`, and `privateKeyPath` read mode-0600 files.
-- Project config may use `${ENV_VAR}` and file references only. It may not contain inline passwords, passphrases, or private keys.
-- `path` is valid only for SQLite. SQLite profiles cannot set host, port, database, TLS, SSH, username, or password.
+- A URL password and `passwordFile` cannot both be set. Project config may use `${ENV_VAR}` or `passwordFile`; inline project passwords are rejected.
+- `tls` is optional. Without it, plaintext is allowed only for loopback hosts or profiles with an `sshProfile`. Direct non-loopback TCP still requires TLS.
+- `tls: {}` uses system CAs. `ssl=true` without a `tls` object is equivalent to `tls: {}`.
+- SQLite URLs must contain an absolute path and cannot include host, port, credentials, TLS, SSH, or query parameters.
 - `readOnly` defaults to `true`.
 - `idleTimeoutMinutes` must be 2–5; default is 5.
-- TLS is mandatory for TCP databases outside loopback and for every SSH-tunneled database. There is no insecure override.
 - SSH uses one bastion. Host keys are pinned in `~/.pi/agent/db/known_hosts.json`; the first unknown key requires an approval prompt. Mismatches fail closed.
 - Unknown config keys fail validation. Local profiles may reference global SSH profiles.
 
