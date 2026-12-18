@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { openSync, closeSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, openSync, closeSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LIMITS, availability, identifier, readJson, writePrivate } from './protocol.ts';
@@ -8,6 +8,7 @@ import type { Availability, BoardConfig, BoardConnection, BoardEndpoint, Command
 
 interface RequestOptions {
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 interface EnsureBoardOptions {
@@ -45,11 +46,13 @@ function validateConnection(connection: unknown): asserts connection is BoardCon
 
 export async function request<T = CommandResult>(connection: BoardConnection, action: string, payload: object = {}, options: RequestOptions = {}): Promise<T> {
   validateConnection(connection);
+  const timeoutMs = options.timeoutMs ?? LIMITS.request_ms;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > LIMITS.wait_ms_max + 5000) throw new Error('Invalid board request timeout');
   const response = await fetch(connection.url + '/command', {
     method: 'POST', redirect: 'error',
     headers: { authorization: 'Bearer ' + connection.token, 'content-type': 'application/json' },
     body: JSON.stringify({ action, ...payload }),
-    signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(LIMITS.request_ms)]) : AbortSignal.timeout(LIMITS.request_ms),
+    signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
   });
   if (!response.body) throw new Error('Board returned no response');
   const reader = response.body.getReader();
@@ -113,8 +116,13 @@ export async function ensureBoard({ agentDir, parentId, cwd, packageRoot, enviro
         token: randomBytes(32).toString('hex'), umask: process.umask() }), { mode: 0o600, flag: 'wx' });
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
-  const configuration = readJson<BoardConfig>(configPath);
+  let configuration = readJson<BoardConfig>(configPath);
   if (configuration.parentId !== parentId) throw new Error('Board belongs to another parent');
+  chmodSync(configPath, 0o600);
+  if (configuration.packageRoot !== packageRoot) {
+    configuration = { ...configuration, packageRoot };
+    writePrivate(configPath, configuration);
+  }
   const endpointPath = join(path, 'endpoint.json');
   if (existsSync(endpointPath)) {
     const endpoint = readJson<BoardEndpoint>(endpointPath);

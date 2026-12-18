@@ -1,12 +1,13 @@
 import { Text, stripTerminalSequences, truncateToWidth, type Component } from '@earendil-works/pi-tui';
 import type { ToolRenderers } from '@earendil-works/pi-coding-agent';
-import { LIMITS } from './protocol.ts';
+import { LIMITS, TASK_OPERATIONS } from './protocol.ts';
 
 const DISPLAY_CHARS_MAX = LIMITS.response_bytes * 2;
 const CONTENT_BLOCKS_MAX = 128;
 const JOB_ID_CHARS = 8;
-const ACTIONS = new Set(['delegate', 'instruct', 'respond', 'ack', 'status', 'retry', 'cancel']);
+const ACTIONS = new Set(['delegate', 'instruct', 'respond', 'ack', 'read', 'status', 'retry', 'cancel', 'steer', 'interrupt', 'wait']);
 const KINDS = new Set(['progress', 'needs_decision', 'result', 'failed']);
+const TASK_ACTIONS = new Set<string>(TASK_OPERATIONS);
 const FALLBACK = 'Result received · expand for details';
 
 interface BoardToolDetails {
@@ -21,6 +22,12 @@ interface BoardToolDetails {
   duplicate?: unknown;
   delivery?: unknown;
   id?: unknown;
+  event?: unknown;
+  tasks?: unknown;
+  task?: unknown;
+  steered?: unknown;
+  interrupted?: unknown;
+  timedOut?: unknown;
 }
 
 function compactLine(text: string): Component {
@@ -48,13 +55,14 @@ function resultText(content: { type: string; text?: string }[]): string {
   const sanitized = stripTerminalSequences(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
   return (sanitized || 'No textual result') + (truncated ? '\n… (display limit; original retained)' : '');
 }
-function actionOf(args: unknown, toolName: 'subagent' | 'board_post'): unknown {
+function actionOf(args: unknown, toolName: 'subagent' | 'board_post' | 'board_task'): unknown {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
-  return toolName === 'subagent' ? (args as { action?: unknown }).action : (args as { kind?: unknown }).kind;
+  if (toolName === 'subagent') return (args as { action?: unknown }).action;
+  return toolName === 'board_task' ? (args as { operation?: unknown }).operation : (args as { kind?: unknown }).kind;
 }
 function summary(action: unknown, details: BoardToolDetails): string {
   if (action === 'status') {
-    if (!Array.isArray(details.jobs) || details.jobs.length > LIMITS.jobs) return FALLBACK;
+    if (!Array.isArray(details.jobs)) return FALLBACK;
     let working = 0;
     let cancelled = 0;
     let failed = 0;
@@ -67,12 +75,20 @@ function summary(action: unknown, details: BoardToolDetails): string {
       if (job.state === 'error' || job.stage === 'failed' || job.stage === 'startup_failed') failed++;
       if (job.state === 'interrupted') interrupted++;
     }
-    const pending = typeof details.pending === 'number' && Number.isSafeInteger(details.pending) && details.pending >= 0 && details.pending <= LIMITS.events ? details.pending : '?';
+    const pending = typeof details.pending === 'number' && Number.isSafeInteger(details.pending) && details.pending >= 0 ? details.pending : '?';
     const warnings = `${failed ? `${failed} failed · ` : ''}${interrupted ? `${interrupted} interrupted · ` : ''}`;
     return `${details.jobs.length} jobs · ${warnings}${working} working · ${cancelled} cancelled · ${pending} reports pending`;
   }
+  if (action === 'read' && details.event && typeof details.event === 'object') {
+    const kind = (details.event as { kind?: unknown }).kind;
+    return typeof kind === 'string' ? `${kind} event loaded` : 'Event loaded';
+  }
   if (action === 'retry' && details.retryEnabled === true) return 'Delivery retry enabled';
   if (action === 'cancel' && typeof details.cancellationRequested === 'string') return 'Cancellation requested';
+  if (action === 'steer' && typeof details.steered === 'string') return 'Steer queued';
+  if (action === 'interrupt' && typeof details.interrupted === 'string') return 'Interrupt requested';
+  if (action === 'wait' && details.timedOut === true) return 'Wait timed out';
+  if (action === 'wait' && details.timedOut === false) return 'Worker changed';
   if (action === 'ack' && Array.isArray(details.acknowledged) && details.acknowledged.length <= LIMITS.batch && details.acknowledged.every(id => typeof id === 'string')) {
     return `Acknowledged ${details.acknowledged.length} ${details.acknowledged.length === 1 ? 'report' : 'reports'}`;
   }
@@ -87,11 +103,11 @@ function summary(action: unknown, details: BoardToolDetails): string {
   return FALLBACK;
 }
 
-export function boardToolRenderers(toolName: 'subagent' | 'board_post'): ToolRenderers {
+export function boardToolRenderers(toolName: 'subagent' | 'board_post' | 'board_task'): ToolRenderers {
   return {
     renderCall(args, theme, context) {
       const action = actionOf(args, toolName);
-      const known = typeof action === 'string' && (toolName === 'subagent' ? ACTIONS : KINDS).has(action);
+      const known = typeof action === 'string' && (toolName === 'subagent' ? ACTIONS : toolName === 'board_task' ? TASK_ACTIONS : KINDS).has(action);
       const heading = theme.fg('toolTitle', theme.bold(toolName)) + theme.fg('muted', ` · ${known ? action : '…'}`);
       return context.expanded ? new Text(heading + '\n' + displayJson(args), 0, 0) : compactLine(heading);
     },
@@ -103,6 +119,12 @@ export function boardToolRenderers(toolName: 'subagent' | 'board_post'): ToolRen
       let text = FALLBACK;
       if (toolName === 'board_post') {
         if (details.delivery === 'durably_queued' && typeof details.id === 'string') text = `Report queued${details.duplicate === true ? ' · already stored' : ''}`;
+      } else if (toolName === 'board_task') {
+        if (Array.isArray(details.tasks)) text = `${details.tasks.length} tasks`;
+        else if (details.task && typeof details.task === 'object') {
+          const task = details.task as { id?: unknown; status?: unknown };
+          text = typeof task.id === 'string' && typeof task.status === 'string' ? `Task ${task.id} · ${task.status}` : 'Task updated';
+        }
       } else text = summary(actionOf(context.args, toolName), details);
       return compactLine(theme.fg('muted', text));
     },

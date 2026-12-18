@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request, subscribe } from './client.ts';
-import { LIMITS, readJson } from './protocol.ts';
+import { LIMITS, availability, readJson } from './protocol.ts';
 import type { Availability } from './types.ts';
 
 function fetchPath(input: string | URL | Request): string {
@@ -77,7 +77,7 @@ test('invalid pending counts do not reach the footer or delivery callback', asyn
   const original = globalThis.fetch;
   let deliveries = 0;
   try {
-    for (const pending of [-1, 1.5, '3', null, LIMITS.events + 1]) {
+    for (const pending of [-1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1]) {
       globalThis.fetch = async () => new Response(JSON.stringify({ type: 'available', pending }) + '\n');
       await assert.rejects(subscribe({ url: 'http://127.0.0.1:12345', token: 'x'.repeat(64), consumer: 'parent' }, new AbortController().signal, () => { deliveries += 1; }), /Invalid board pending count/);
     }
@@ -104,10 +104,15 @@ test('malformed agent state cannot reach the overlay', async () => {
   const original = globalThis.fetch;
   let deliveries = 0;
   try {
-    for (const agents of [null, [{ ordinal: 0, state: 'working' }], [{ ordinal: 1, state: 'unknown' }], [{ ordinal: 1, state: 'ready' }, { ordinal: 1, state: 'ready' }], Array.from({ length: LIMITS.jobs + 1 }, (_, index) => ({ ordinal: index + 1, state: 'working' }))]) {
+    for (const agents of [null, [{ ordinal: 0, state: 'working' }], [{ ordinal: 1, state: 'unknown' }], [{ ordinal: 1, state: 'ready' }, { ordinal: 1, state: 'ready' }], [{ ordinal: Number.MAX_SAFE_INTEGER + 1, state: 'working' }]]) {
       globalThis.fetch = async () => new Response(JSON.stringify({ type: 'available', pending: 0, agents }) + '\n');
       await assert.rejects(subscribe({ url: 'http://127.0.0.1:12345', token: 'x'.repeat(64), consumer: 'parent' }, new AbortController().signal, () => { deliveries++; }), /Invalid agent indicator/);
     }
     assert.equal(deliveries, 0);
   } finally { globalThis.fetch = original; }
+});
+
+test('availability has no agent-count cap', () => {
+  const agents = Array.from({ length: 40 }, (_, index) => ({ ordinal: index + 1, state: 'working' as const }));
+  assert.equal(availability({ pending: 0, agents }).agents?.length, 40);
 });

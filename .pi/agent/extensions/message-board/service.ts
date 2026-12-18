@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { BoardStore } from './store.ts';
-import { LIMITS, STARTUP_ERROR_TYPES, STARTUP_PHASES, WORKER_MARKER, assignment, digest, identifier, readJson, report, taskPrompt, text, workerInstructions, writePrivate } from './protocol.ts';
+import { LIMITS, STARTUP_ERROR_TYPES, STARTUP_PHASES, TASK_OPERATIONS, WORKER_MARKER, assignment, digest, identifier, readJson, report, taskPrompt, text, workerInstructions, workspaceScopes, writePrivate } from './protocol.ts';
 import type { BoardConfig, CommandBody, CommandResult, EventRecord, Job, RpcCommand, RpcRecord, RpcUiRequest, WorkerConfiguration } from './types.ts';
 
 interface WorkerState {
@@ -21,6 +21,7 @@ interface WorkerState {
   cancelled: boolean;
 }
 interface Consumer { id: string; response: import('node:http').ServerResponse; }
+interface Waiter { check: () => boolean; resolve: () => void; timer: NodeJS.Timeout | undefined; }
 
 const boardPath = process.argv[2];
 if (!boardPath) throw new Error('Board directory required');
@@ -30,13 +31,24 @@ const extensionPath = join(dirname(fileURLToPath(import.meta.url)), 'index.ts');
 const store = new BoardStore(boardPath);
 const workers = new Map<string, WorkerState>();
 const lifetimes = new Set<NodeJS.Timeout>();
+const waiters = new Set<Waiter>();
 let consumer: Consumer | undefined;
 let closing = false;
 let lastParentMs = Date.now();
 let windowStartedMs = Date.now();
 let windowRequests = 0;
 
+function wakeWaiters(): void {
+  for (const waiter of [...waiters]) {
+    try {
+      if (waiter.check()) waiter.resolve();
+    } catch {
+      waiter.resolve();
+    }
+  }
+}
 function notify(): void {
+  wakeWaiters();
   if (!consumer || consumer.response.destroyed || consumer.response.writableEnded) return;
   if (consumer.response.writableLength > LIMITS.body_bytes) {
     consumer.response.destroy();
@@ -53,6 +65,7 @@ function runtimeEvent(jobId: string, kind: string, summary: string, payload: obj
 }
 for (const job of store.recover()) {
   store.updateJob(job.id, { state: 'interrupted' });
+  store.dismissUnansweredDecisions(job.id);
   runtimeEvent(job.id, 'interrupted', 'Coordinator restarted; previous RPC control was lost. Work was not automatically replayed.', {}, 'recovery-' + job.id + '-' + job.revision);
 }
 
@@ -70,6 +83,10 @@ function sendRpc(worker: WorkerState, command: RpcCommand): string {
     }
   });
   return id;
+}
+function usageCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER) return 0;
+  return Math.floor(value);
 }
 function rpcRecord(worker: WorkerState, record: RpcRecord): void {
   if (record.type === 'response') {
@@ -95,6 +112,16 @@ function rpcRecord(worker: WorkerState, record: RpcRecord): void {
       runtimeEvent(worker.id, 'worker_idle', 'Worker became idle without a result or decision request. This is not proof the task succeeded.');
     }
     notify();
+  } else if (record.type === 'message_end') {
+    if (record.message?.role === 'assistant') {
+      const usage = record.message.usage;
+      store.recordUsage(worker.id, {
+        input: usageCount(usage?.input), output: usageCount(usage?.output),
+        cacheRead: usageCount(usage?.cacheRead), cacheWrite: usageCount(usage?.cacheWrite),
+      });
+    }
+  } else if (record.type === 'turn_end') {
+    store.recordUsage(worker.id, { turns: 1 });
   } else if (record.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(record.method)) {
     if (worker.ui.size >= LIMITS.ui_pending || Buffer.byteLength(JSON.stringify(record)) > LIMITS.body_bytes) throw new Error('Worker UI request limit exceeded');
     worker.ui.set(record.id, record);
@@ -129,13 +156,17 @@ function boardPort(): number {
   if (!address || typeof address === 'string') throw new Error('Board server did not expose a TCP address');
   return address.port;
 }
-function launch(job: Job, token: string): void {
-  if (workers.size >= LIMITS.workers) throw new Error('Concurrent worker limit reached');
+function promptFits(job: Job): boolean {
+  return Buffer.byteLength(JSON.stringify({ id: '0'.repeat(36), type: 'prompt', message: taskPrompt(job) }) + '\n') <= LIMITS.body_bytes;
+}
+function launch(job: Job, token: string, packageRoot: string): void {
+  if (!promptFits(job)) throw new Error('Worker prompt exceeds the RPC command size limit');
+  const prompt: RpcCommand = { type: 'prompt', message: taskPrompt(job) };
   const path = join(boardPath, 'workers', job.id);
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const workerConfig: WorkerConfiguration = {
     jobId: job.id, parentId: configuration.parentId, cwd: job.definition.cwd,
-    agentDir: configuration.agentDir, packageRoot: configuration.packageRoot,
+    agentDir: configuration.agentDir, packageRoot,
     extensionPath, url: 'http://127.0.0.1:' + boardPort(), token,
     provider: job.definition.provider, model: job.definition.model, thinking: job.definition.thinking,
     sessionDir: join(path, 'sessions'), umask: configuration.umask,
@@ -148,43 +179,52 @@ function launch(job: Job, token: string): void {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const worker: WorkerState = { id: job.id, process: child, pending: new Map(), ui: new Map(), decoder: new StringDecoder('utf8'), buffer: '', stderrBytes: 0, draining: false, cancelled: false };
-  workers.set(job.id, worker);
-  const deadline = setTimeout(() => cancelOrStop(job.id, 'Worker runtime deadline reached'), LIMITS.worker_ms);
-  lifetimes.add(deadline);
-  child.stdout.on('data', chunk => {
-    worker.buffer += worker.decoder.write(chunk);
-    if (Buffer.byteLength(worker.buffer) > LIMITS.rpc_line_bytes) {
-      cancelOrStop(job.id, 'Worker RPC output exceeded its bounded buffer');
-      return;
-    }
-    drain(worker);
-  });
-  child.stderr.on('data', chunk => {
-    if (worker.stderrBytes >= LIMITS.stderr_bytes) return;
-    const remaining = LIMITS.stderr_bytes - worker.stderrBytes;
-    const bytes = chunk.subarray(0, remaining);
-    worker.stderrBytes += bytes.length;
-    try { appendFileSync(join(path, 'stderr.log'), bytes, { mode: 0o600 }); }
-    catch { cancelOrStop(job.id, 'Could not preserve private worker diagnostics'); }
-  });
-  child.on('error', () => {
-    try {
-      store.updateJob(job.id, { state: 'error' });
-      runtimeEvent(job.id, 'failed', 'Could not start the worker process.');
-    } catch { stop(1); }
-  });
-  child.on('close', (code, signal) => {
-    clearTimeout(deadline);
-    lifetimes.delete(deadline);
+  let launched = false;
+  try {
+    workers.set(job.id, worker);
+    store.startUsage(job.id);
+    child.stdout.on('data', chunk => {
+      worker.buffer += worker.decoder.write(chunk);
+      if (Buffer.byteLength(worker.buffer) > LIMITS.rpc_line_bytes) {
+        cancelOrStop(job.id, 'Worker RPC output exceeded its bounded buffer');
+        return;
+      }
+      drain(worker);
+    });
+    child.stderr.on('data', chunk => {
+      if (worker.stderrBytes >= LIMITS.stderr_bytes) return;
+      const remaining = LIMITS.stderr_bytes - worker.stderrBytes;
+      const bytes = chunk.subarray(0, remaining);
+      worker.stderrBytes += bytes.length;
+      try { appendFileSync(join(path, 'stderr.log'), bytes, { mode: 0o600 }); }
+      catch { cancelOrStop(job.id, 'Could not preserve private worker diagnostics'); }
+    });
+    child.on('error', () => {
+      if (!launched) return;
+      try {
+        store.updateJob(job.id, { state: 'error' });
+        runtimeEvent(job.id, 'failed', 'Could not start the worker process.');
+      } catch { stop(1); }
+    });
+    child.on('close', (code, signal) => {
+      if (!launched) return;
+      workers.delete(job.id);
+      try {
+        store.finishUsage(job.id);
+        const state = worker.cancelled ? 'cancelled' : 'exited';
+        store.updateJob(job.id, { state });
+        if (state !== 'cancelled') store.dismissUnansweredDecisions(job.id);
+        if (!closing) runtimeEvent(job.id, state, `Worker process ${state}; exit=${code}, signal=${signal ?? 'none'}.`, { stderrPath: join(path, 'stderr.log') });
+      } catch { stop(1); }
+    });
+    child.stdin.on('error', () => {});
+    sendRpc(worker, prompt);
+    launched = true;
+  } catch (error) {
     workers.delete(job.id);
-    try {
-      const state = worker.cancelled ? 'cancelled' : 'exited';
-      store.updateJob(job.id, { state });
-      if (!closing) runtimeEvent(job.id, state, `Worker process ${state}; exit=${code}, signal=${signal ?? 'none'}.`, { stderrPath: join(path, 'stderr.log') });
-    } catch { stop(1); }
-  });
-  child.stdin.on('error', () => {}); // The write callback and close handler record the actionable failure.
-  sendRpc(worker, { type: 'prompt', message: taskPrompt(job) });
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    throw error;
+  }
 }
 function cancelOrStop(jobId: string, reason: string): void {
   try { cancel(jobId, reason); }
@@ -194,7 +234,9 @@ function cancel(jobId: string, reason = 'Cancelled by parent'): void {
   const worker = workers.get(jobId);
   if (!worker) throw new Error('Worker is not controlled by this service; no PID was guessed');
   worker.cancelled = true;
+  worker.ui.clear();
   store.updateJob(jobId, { state: 'cancelling' });
+  store.dismissUnansweredDecisions(jobId);
   worker.process.kill('SIGTERM');
   const escalation = setTimeout(() => {
     if (worker.process.exitCode === null && worker.process.signalCode === null) worker.process.kill('SIGKILL');
@@ -234,7 +276,7 @@ function respond(event: EventRecord, answer: string): void {
     sendRpc(worker, { type: 'prompt', message: `Parent response to event ${event.id}:\n${answer}`, streamingBehavior: 'steer' });
   }
   store.answer(event.id, answer);
-  store.updateJob(job.id, { stage: 'assigned' });
+  if (job.stage === 'needs_decision') store.updateJob(job.id, { stage: 'assigned' });
   notify();
 }
 
@@ -248,11 +290,84 @@ function stringList(value: unknown): string[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > LIMITS.batch || value.some(item => typeof item !== 'string')) throw new Error('Acknowledge a bounded delivered batch');
   return value as string[];
 }
+function identifierList(value: unknown, label: string, maximum: number): string[] {
+  if (!Array.isArray(value) || value.length > maximum) throw new Error(`Invalid ${label}`);
+  return value.map(item => identifier(item));
+}
+function waitTimeout(value: unknown): number {
+  if (value === undefined) return LIMITS.wait_ms_default;
+  if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > LIMITS.wait_ms_max) throw new Error('Invalid wait timeout');
+  return value as number;
+}
+function taskResult(operation: string, fields: CommandBody, actor: string, parent: boolean): CommandResult {
+  if (operation === 'list') return { tasks: store.taskViews() };
+  if (!parent && fields.ownerId !== undefined) throw new Error('Workers cannot assign task ownership');
+  if (operation === 'create') {
+    const subject = text(fields.subject, 'task subject', LIMITS.subject);
+    const details = fields.details === undefined ? undefined : text(fields.details, 'task details', LIMITS.details);
+    const blockedBy = identifierList(fields.blockedBy ?? [], 'blockedBy', LIMITS.blocked_by);
+    const writeScopes = fields.writeScopes === undefined ? [] : workspaceScopes(fields.writeScopes);
+    return { task: store.createTask({ subject, details, blockedBy, writeScopes }) };
+  }
+  const taskId = identifier(fields.taskId);
+  if (operation === 'get') {
+    const task = store.taskView(taskId);
+    if (!task) throw new Error('Unknown task');
+    return { task };
+  }
+  const expectedRevision = fields.expectedRevision;
+  if (!Number.isSafeInteger(expectedRevision) || (expectedRevision as number) < 1) throw new Error('Task revision required');
+  const ownerId = parent && fields.ownerId !== undefined ? identifier(fields.ownerId) : (parent ? 'parent' : actor);
+  if (operation === 'claim') return { task: store.claimTask(taskId, expectedRevision as number, ownerId, actor, parent) };
+  if (operation === 'complete') return { task: store.completeTask(taskId, expectedRevision as number, actor, parent) };
+  if (operation === 'release') return { task: store.releaseTask(taskId, expectedRevision as number, actor, parent) };
+  if (operation === 'reopen') return { task: store.reopenTask(taskId, expectedRevision as number, actor, parent) };
+  if (operation === 'delete') return { task: store.deleteTask(taskId, expectedRevision as number, actor, parent) };
+  throw new Error('Unknown task action');
+}
+async function waitForJob(body: CommandBody): Promise<CommandResult> {
+  const jobId = identifier(body.jobId);
+  const initial = store.job(jobId);
+  if (!initial) throw new Error('Unknown worker');
+  const timeoutMs = waitTimeout(body.timeoutMs);
+  const before = { state: initial.state, stage: initial.stage, revision: initial.revision, sequence: store.latestSequence(jobId) };
+  const changed = () => {
+    const job = store.job(jobId);
+    return !job || job.state !== before.state || job.stage !== before.stage || job.revision !== before.revision || store.latestSequence(jobId) !== before.sequence;
+  };
+  const snapshot = (): CommandResult => {
+    const jobStatus = store.jobStatus(jobId);
+    return jobStatus ? { timedOut: false, jobStatus } : { timedOut: false };
+  };
+  if (changed()) return snapshot();
+  return new Promise<CommandResult>(resolve => {
+    let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    const finish = (timedOut: boolean): void => {
+      if (settled) return;
+      settled = true;
+      waiters.delete(waiter);
+      if (timer) { clearTimeout(timer); lifetimes.delete(timer); }
+      try { resolve(timedOut ? { timedOut: true } : snapshot()); }
+      catch { resolve({ timedOut: true }); }
+    };
+    const waiter: Waiter = { check: changed, resolve: () => finish(false), timer: undefined };
+    waiter.timer = setTimeout(() => finish(true), timeoutMs);
+    timer = waiter.timer;
+    lifetimes.add(waiter.timer);
+    waiters.add(waiter);
+  });
+}
 
 async function command(actor: string, body: CommandBody): Promise<CommandResult> {
   if (actor !== 'parent') {
     const job = store.job(actor);
     if (body.action === 'context') return { job };
+    if (body.action === 'task') {
+      if (typeof body.operation !== 'string' || !TASK_OPERATIONS.includes(body.operation as typeof TASK_OPERATIONS[number])) throw new Error('Unknown task action');
+      if (!job) throw new Error('Unknown worker');
+      return taskResult(body.operation, body, actor, false);
+    }
     if (body.action !== 'post') throw new Error('Workers may only read their assignment and post to their parent; delegation and peer messaging are forbidden');
     if (body.to !== undefined || body.parentId !== undefined || body.jobId !== undefined) throw new Error('Worker report recipients and identities are fixed by the service');
     if (!Number.isSafeInteger(body.revision) || (body.revision as number) < 1) throw new Error('Assignment revision required');
@@ -263,6 +378,11 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
   }
   lastParentMs = Date.now();
   if (body.action === 'status') return { ...store.status(), parentId: configuration.parentId, cwd: configuration.cwd };
+  if (body.action === 'task') {
+    if (typeof body.operation !== 'string' || !TASK_OPERATIONS.includes(body.operation as typeof TASK_OPERATIONS[number])) throw new Error('Unknown task action');
+    return taskResult(body.operation, body, 'parent', true);
+  }
+  if (body.action === 'wait') return waitForJob(body);
   if (body.action === 'claim') {
     const consumerId = identifier(body.consumer);
     if (!consumer || consumer.id !== consumerId) throw new Error('Attach a parent consumer before claiming');
@@ -276,12 +396,24 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
     notify();
     return { acknowledged: ids };
   }
+  if (body.action === 'release') {
+    const consumerId = identifier(body.consumer);
+    if (!consumer || consumer.id !== consumerId) throw new Error('Parent consumer is not active');
+    store.release(consumerId);
+    notify();
+    return { released: consumerId };
+  }
+  if (body.action === 'read') {
+    const eventId = identifier(body.eventId);
+    const event = store.event(eventId);
+    if (!event) throw new Error('Unknown board event');
+    return { event, untrusted: true };
+  }
   if (body.action === 'retry') { store.retry(); notify(); return { retryEnabled: true }; }
   const commandId = identifier(body.commandId);
   const fingerprint = digest(JSON.stringify(body));
   const remembered = store.remembered(commandId, fingerprint);
   if (remembered) return remembered;
-  store.ensureCommandCapacity();
   let result: CommandResult;
   if (body.action === 'delegate') {
     const definition = assignment(body);
@@ -293,14 +425,16 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
       store.remember(commandId, fingerprint, result);
       return result;
     }
-    if (workers.size >= LIMITS.workers) throw new Error('Concurrent worker limit reached; cancel an idle worker before delegating more');
+    const packageRoot = body.packageRoot === undefined ? configuration.packageRoot : text(body.packageRoot, 'package root', 4096);
     if (!statSync(definition.cwd).isDirectory()) throw new Error('Worker cwd must be an existing directory; workspaces are managed separately');
+    const draft: Job = { id: '0'.repeat(36), definition, revision: 1, state: 'starting', stage: 'assigned' };
+    if (!promptFits(draft)) throw new Error('Worker prompt exceeds the RPC command size limit');
     const token = randomBytes(32).toString('hex');
     const job = store.createJob(definition, token, taskKey);
     result = { accepted: true, jobId: job.id, revision: job.revision, cwd: definition.cwd };
     try {
       store.remember(commandId, fingerprint, result);
-      launch(job, token);
+      launch(job, token, packageRoot);
       notify();
     }
     catch {
@@ -327,12 +461,35 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
     const job = store.job(jobId);
     const worker = workers.get(jobId);
     if (!job || !worker || worker.cancelled || job.state !== 'idle') throw new Error('Wait for the worker idle state before assigning a new task');
+    if (job.stage === 'needs_decision' || store.hasUnresolvedDecision(job.id, job.revision)) throw new Error('Answer or cancel the pending decision before assigning a new task');
     const definition = assignment(body, job.definition);
+    const draft: Job = { ...job, definition, revision: job.revision + 1 };
+    if (!promptFits(draft)) throw new Error('Worker prompt exceeds the RPC command size limit');
     const next = store.updateJob(job.id, { definition, revision: job.revision + 1, state: 'working', stage: 'assigned' });
     result = { accepted: true, jobId: job.id, revision: next.revision };
     store.remember(commandId, fingerprint, result);
     try { sendRpc(worker, { type: 'prompt', message: taskPrompt(next) }); notify(); }
     catch (error) { store.failCommand(commandId); store.updateJob(job.id, { state: 'error' }); throw error; }
+  } else if (body.action === 'steer') {
+    const jobId = identifier(body.jobId);
+    const job = store.job(jobId);
+    const worker = workers.get(jobId);
+    if (!job || !worker || worker.cancelled) throw new Error('Worker is not controlled by this service');
+    if (job.state !== 'working') throw new Error('Steer requires a working worker; wait for idle then instruct');
+    const message = text(body.message, 'steer message', LIMITS.task);
+    result = { steered: jobId };
+    store.remember(commandId, fingerprint, result);
+    try { sendRpc(worker, { type: 'steer', message }); notify(); }
+    catch (error) { store.failCommand(commandId); throw error; }
+  } else if (body.action === 'interrupt') {
+    const jobId = identifier(body.jobId);
+    const job = store.job(jobId);
+    const worker = workers.get(jobId);
+    if (!job || !worker || worker.cancelled) throw new Error('Worker is not controlled by this service');
+    result = { interrupted: jobId };
+    store.remember(commandId, fingerprint, result);
+    try { sendRpc(worker, { type: 'abort' }); notify(); }
+    catch (error) { store.failCommand(commandId); throw error; }
   } else if (body.action === 'cancel') {
     const jobId = identifier(body.jobId);
     result = { cancellationRequested: jobId };
@@ -404,7 +561,7 @@ const server = http.createServer(async (incoming: import('node:http').IncomingMe
   }
 });
 server.headersTimeout = 5000;
-server.requestTimeout = LIMITS.request_ms;
+server.requestTimeout = LIMITS.wait_ms_max + 5000;
 server.maxConnections = LIMITS.connections;
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();
@@ -415,6 +572,7 @@ function stop(code: number): void {
   if (closing) return;
   closing = true;
   process.exitCode = code;
+  for (const waiter of [...waiters]) { try { waiter.resolve(); } catch {} }
   for (const timer of lifetimes) clearTimeout(timer);
   for (const worker of workers.values()) {
     worker.cancelled = true;
@@ -431,7 +589,6 @@ function stop(code: number): void {
   }, LIMITS.kill_delay_ms);
   escalation.unref();
 }
-const lifetime = setTimeout(() => stop(0), LIMITS.service_ms);
 const idle = setInterval(() => {
   if (consumer && !consumer.response.destroyed && !consumer.response.writableEnded) {
     try { consumer.response.write(JSON.stringify({ type: 'ping' }) + '\n'); }
@@ -439,7 +596,6 @@ const idle = setInterval(() => {
   }
   if (!consumer && !workers.size && Date.now() - lastParentMs > LIMITS.detached_idle_ms) stop(0);
 }, LIMITS.heartbeat_ms);
-lifetimes.add(lifetime);
 lifetimes.add(idle);
 server.on('error', () => stop(1));
 process.on('SIGTERM', () => stop(0));

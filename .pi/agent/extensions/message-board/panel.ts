@@ -1,6 +1,5 @@
 import { Key, Loader, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from '@earendil-works/pi-tui';
 import type { ExtensionContext, Theme, ThemeColor } from '@earendil-works/pi-coding-agent';
-import { LIMITS } from './protocol.ts';
 import type { AgentIndicator, AgentState } from './types.ts';
 
 const ROSTER_ROWS_MAX = 6;
@@ -35,7 +34,7 @@ export class AgentPanel implements Component {
   update(view: AgentView): void {
     if (this.disposed) return;
     this.view = view;
-    const spinning = view.agents?.slice(0, LIMITS.jobs).some(agent => agent.state === 'working');
+    const spinning = (view.agents ?? []).some(agent => agent.state === 'working');
     if (spinning && !this.loader) this.loader = new Loader(this.tui, frame => { this.frame = frame; return frame; }, text => text, '');
     if (!spinning && this.loader) { this.loader.stop(); this.loader = undefined; }
     this.tui.requestRender();
@@ -44,7 +43,7 @@ export class AgentPanel implements Component {
     if (this.disposed || width <= 0) return [];
     const header = this.theme.fg('muted', 'agents');
     const counts = new Map<string, number>();
-    for (const agent of (this.view.agents ?? []).slice(0, LIMITS.jobs)) counts.set(agent.state, (counts.get(agent.state) ?? 0) + 1);
+    for (const agent of this.view.agents ?? []) counts.set(agent.state, (counts.get(agent.state) ?? 0) + 1);
     const metrics: string[] = [];
     const states: AgentState[] = ['error', 'interrupted', 'blocked', 'working', 'ready', 'stopped', 'idle'];
     for (const state of states) {
@@ -79,7 +78,7 @@ export class AgentRoster extends AgentPanel {
   private rowsVisible(): number { return Math.max(1, Math.min(ROSTER_ROWS_MAX, this.tui.terminal.rows - ROSTER_CHROME_ROWS)); }
   handleInput(input: string): void {
     if (matchesKey(input, Key.escape) || input === 'q') { this.close(); return; }
-    const count = Math.min(LIMITS.jobs, this.view.agents?.length ?? 0);
+    const count = this.view.agents?.length ?? 0;
     const last = Math.max(0, count - this.rowsVisible());
     if (matchesKey(input, Key.down)) this.offset = Math.min(last, this.offset + 1);
     else if (matchesKey(input, Key.up)) this.offset = Math.max(0, this.offset - 1);
@@ -95,7 +94,7 @@ export class AgentRoster extends AgentPanel {
     const inside = width - 2;
     const row = (text: string) => this.theme.fg('borderMuted', '│') + truncateToWidth(text, inside, '…', true) + this.theme.fg('borderMuted', '│');
     const border = (left: string, right: string) => this.theme.fg('borderMuted', left + '─'.repeat(inside) + right);
-    const agents = (this.view.agents ?? []).slice(0, LIMITS.jobs).sort((source, target) => STATES[source.state].priority - STATES[target.state].priority || source.ordinal - target.ordinal);
+    const agents = [...(this.view.agents ?? [])].sort((source, target) => STATES[source.state].priority - STATES[target.state].priority || source.ordinal - target.ordinal);
     this.offset = Math.min(this.offset, Math.max(0, agents.length - this.rowsVisible()));
     const countLabel = this.view.agents === undefined ? '' : ` ${agents.length}`;
     const lines = [border('┌', '┐'), row(` Agents${countLabel}`)];

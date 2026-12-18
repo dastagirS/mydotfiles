@@ -31,7 +31,7 @@ A coordinator already running older code cannot push per-agent metadata. Its que
 
 Pending counts travel in availability notifications. A coordinator still running older code is supported through an event-driven status read; no restart, timer polling, or model call is required to update the label. A dropped subscription reconnects with bounded backoff and a fresh consumer identity; queued reports are not deleted.
 
-While connected and live, the parent receives up to three reports per batch through Pi custom messages with `triggerTurn: true` and steering delivery. New `board-updates` messages use `display: false`: internal JSON/instruction blocks are hidden from the transcript UI, but remain in session history and model context for handling/acknowledgement. Ordinary tool calls and assistant replies remain visible. This does not change delivery timing or rewrite older visible entries. Idle parents wake; busy parents receive reports at Pi's safe steering boundaries. A long blocking parent tool still delays reasoning. Disconnection releases an outstanding claim's lease for durable recovery.
+While connected and live, the parent receives up to three event notifications per batch through visible Pi custom messages with `triggerTurn: true` and steering delivery. `board-updates` notifications contain harness metadata (`eventId`, worker id, revision, kind, source, bounded `summaryPreview`, `summaryTruncated`, answer preview) and never the full report body. The preview is capped at 240 characters and remains untrusted data; full details stay in SQLite and behind `subagent` action `read` with the exact `eventId`. Idle parents wake; busy parents receive notifications at Pi's safe steering boundaries. A long blocking parent tool still delays reasoning. Disconnection releases an outstanding claim's lease for durable recovery. If a delivered batch remains unacknowledged for five minutes, its lease is explicitly released and the reports are redelivered on the next claim.
 
 This is at-least-once delivery, not exactly-once model execution. Claiming/injecting does not delete a report. Parent acknowledges after handling or explicitly deferring it. Unanswered decision records remain visible after acknowledgement. Replayed answered events include an answer preview and explicit truncation flag; the complete answer stays in SQLite. Do not answer an already-answered event again. Exhausted delivery attempts stall FIFO instead of silently dropping reports; inspect before explicitly retrying.
 
@@ -47,21 +47,25 @@ Use the parent-only `subagent` skill for the coordination protocol.
 
 | Action | Inputs / behavior |
 |---|---|
-| `delegate` | `task`, explicit `scope[]`, `acceptance[]`; optional existing `cwd`, `provider`, `model`, `thinking`, and `taskKey`; returns `jobId`. |
-| `instruct` | Idle `jobId`, new `task`; optional updated `scope[]` / `acceptance[]`; increments assignment revision in the same worker conversation. Directory and model settings stay fixed. |
+| `delegate` | `task`, explicit `scope[]`, `acceptance[]`; optional existing `cwd`, `provider`, `model`, `thinking`, `taskKey`, `writeScopes[]`, `outputFormat`, `verificationCommands[]`, `referencePaths[]`; returns `jobId`. |
+| `instruct` | Idle `jobId`, new `task`; optional updated `scope[]` / `acceptance[]` and brief fields; increments assignment revision in the same worker conversation. Directory and model settings stay fixed. |
+| `read` | Exact event `eventId`; returns the untrusted event body and marks it as untrusted. Does not acknowledge or consume the event. |
 | `respond` | Exact decision `eventId` and `answer`; routed to its originating worker/revision. Native RPC confirmation answers are the strings `"true"` or `"false"`; selections must match an offered option. |
 | `ack` | Exact delivered `ids[]`; acknowledges this parent consumer's batch, not task success. |
-| `status` | Bounded job/task/path previews, up to 50 current-revision unanswered decision previews, pending count, stalled flag. Full data remains in SQLite. |
+| `status` | Job/task/path previews, per-job token/turn/elapsed usage, shared tasks with readiness and advisory write-scope overlap warnings, up to 50 current-revision unanswered decision previews, pending count, stalled flag. Full data remains in SQLite. |
 | `retry` | Explicitly resets retry counters for unleased pending reports. Inspect prior actions first. |
+| `steer` | Sends a steering message to a working `jobId` without changing its assignment revision; delivered at Pi's safe steering boundary. |
+| `interrupt` | Aborts the current run on a controlled `jobId` while keeping the worker process alive for later `instruct`. |
+| `wait` | Waits up to 30 seconds (default 10) for a specific `jobId` state, stage, revision, or event change; returns timeout/status only, never a report body. Use only when blocked on a known worker. |
 | `cancel` | Stops one controlled `jobId`; no guessed process IDs, rollback, or workspace deletion. |
 
-Human shortcuts: `/board agents`, `/board status`. There is deliberately no wait action; status is for deliberate inspection, not routine polling. Normal completion, review, and human approval remain the parent's responsibility.
+Both parent and workers can use the `board_task` tool for a durable shared task DAG: `list`, `get`, `create`, `claim`, `complete`, `release`, `reopen`, and `delete`. Tasks store subject/details, status, owner job ID, `blockedBy` dependencies, advisory `writeScopes`, and revision CAS. Pending/in-progress tasks and active jobs report advisory scope overlap warnings; warnings never block work. Parent can assign `ownerId`; workers can claim/complete/release only as themselves. Normal completion, review, and human approval remain the parent's responsibility. Human shortcuts: `/board agents`, `/board status`.
 
 A logical task defaults to the hash of its normalized assignment. Repeated delegation of that same assignment returns its existing handle even under a fresh tool-call ID. Use a distinct explicit `taskKey` only for an intentionally separate execution; reusing a key for different assignment data is rejected. An existing interrupted/cancelled task is not silently relaunched. New logical attempts need an explicitly distinct key.
 
 ## Worker interface and normal Pi behavior
 
-Workers get `board_post({kind, summary, details?, artifacts?, eventId?})`, with kinds `progress`, `needs_decision`, `result`, `failed`. Identity and recipient come from the worker capability, not model parameters. Worker credentials cannot consume the parent inbox, reply to another worker, or invoke managed delegation. Duplicate report IDs reconcile identical reports and reject changed content.
+Workers get `board_post({kind, summary, details?, artifacts?, outcome?, diagnostic?, verification?, eventId?})`, with kinds `progress`, `needs_decision`, `result`, `failed`. `verification` entries supply `{criterion, status: passed|failed|not_run, command?, evidence?, artifact?}`; `outcome` is `completed|partial|failed|aborted|max-tokens|refusal`. Workers also get `board_task` with the same shared task operations as the parent, with ownership bound to the worker capability. Identity and recipient come from the worker capability, not model parameters. Worker credentials cannot consume the parent inbox, reply to another worker, or invoke managed delegation. Duplicate report IDs reconcile identical reports and reject changed content.
 
 Workers retain normal Pi settings, model/auth resources, tools, skills, built-in/configured extensions, native MCP, project instructions, custom `SYSTEM.md`, and normal `APPEND_SYSTEM.md` discovery. The `subagent` skill alone is filtered from the worker resource loader and prompt. Role/reporting instructions are appended persistently, and each run refreshes its current assignment in the system prompt. Native extension UI decisions are forwarded to the parent, never auto-approved. Native project-trust policy is respected; an untrusted project must be trusted explicitly before delegation unless existing Pi policy already grants trust.
 
@@ -78,13 +82,13 @@ Workers ask asynchronously: post a decision request, then finish the turn or con
 State lives under `getAgentDir()/boards/<parent-session-id>/`:
 
 - `config.json`, `endpoint.json`: private ownership/capability and connection metadata.
-- `board.sqlite` and SQLite WAL files: assignments, durable reports, command identities, acknowledgements, answers.
+- `board.sqlite` and SQLite WAL files: assignments, durable reports, shared tasks, per-job usage, command identities, acknowledgements, answers.
 - `workers/<jobId>/worker.json`, `instructions.md`, `sessions/*.jsonl`, `stderr.log`: private worker bootstrap, role instructions, normal Pi transcripts and bounded diagnostics.
 - `service.log`: coordinator startup diagnostics.
 
 Parent reload/exit disconnects its subscription, not the workers. Session binding entries restore ownership and live delivery on resume/reload; a dropped subscription reconnects automatically without a manual command. Other sessions and forks do not automatically inherit it. A coordinator crash loses RPC control; restart retains reports, clears abandoned inbox leases, and marks prior workers interrupted. It does not reattach guessed PIDs or replay tasks. Inspect actual artifacts before deciding on a new attempt. Cancelling cannot undo completed edits or other side effects.
 
-Defaults in `protocol.ts`: four live workers (including idle ones), 32 cumulative jobs per parent-session board, 10,000 retained events and command identities, three reports per batch, three delivery attempts, 60 reports per worker/minute, 1,000 coordinator requests/minute, 64 KiB command bodies and worker stderr, 512 KiB client responses, 16 MiB buffered worker RPC output. A worker lifetime is 30 minutes including idle time; coordinator lifetime is 24 hours per process, with five-minute detached shutdown only when no workers remain. These are bounds, not automatic retries or scheduling guarantees. Exhaustion requires explicit inspection; no automatic pruning is performed.
+Defaults in `protocol.ts`: three reports per batch, three delivery attempts, five-minute unacknowledged-delivery lease expiry, 240-character notification summary preview, 60 reports per worker/minute, 1,000 coordinator requests/minute, 64 KiB command bodies and worker stderr, 512 KiB client responses, 16 MiB buffered worker RPC output. There is no cumulative job limit, no live-worker concurrency cap, and no event/command retention cap; workers remain controlled until cancelled or exited. A coordinator with no live workers exits after five minutes without a parent consumer. These are bounds, not automatic retries or scheduling guarantees; no automatic pruning is performed.
 
 ## Updating an existing installation
 
@@ -113,7 +117,7 @@ This does not install dependencies. Test files run under Node's type stripping a
 
 ## Compatibility and verification
 
-Tested with Pi **1.4.0**, Node **26.11.1**, built-in `node:sqlite`. Worker bootstrapping deliberately uses installed Pi internals to retain its normal built-in extensions and RPC runtime; rerun integration tests when upgrading Pi. No new dependencies are installed.
+Previously tested with Pi **1.4.0**, Node **26.11.1**; worker bootstrap integration was retested on Pi **1.10.0** with Node **26.15.0**. Worker bootstrapping deliberately uses installed Pi internals to retain its normal built-in extensions and RPC runtime; rerun integration tests when upgrading Pi. No new dependencies are installed.
 
 ```sh
 node --test agent/extensions/message-board/*.test.ts agent/extensions/god/tests.test.ts

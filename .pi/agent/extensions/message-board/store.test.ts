@@ -75,16 +75,15 @@ test('delivery attempts are bounded without silently discarding reports', () => 
   assert.equal(store.claim('parent')[0].id, event.id);
 }));
 
-test('stale assignments, unknown capabilities, and overflow do not create new events', () => fixture(store => {
+test('stale assignments and unknown capabilities do not create new events', () => fixture(store => {
   const job = store.createJob(definition, 'worker-token');
   assert.equal(store.authenticate('worker-token'), job.id);
   assert.equal(store.authenticate('unrelated-token'), undefined);
   store.updateJob(job.id, { revision: 2 });
   assert.throws(() => store.post(job.id, 1, { kind: 'progress', summary: 'Old task' }), /stale/);
   store.post(job.id, 2, { kind: 'progress', summary: 'Current task' });
-  assert.throws(() => store.post(job.id, 2, { kind: 'result', summary: 'Overflow' }), /capacity/);
   assert.equal(store.pending(), 1);
-}, { ...LIMITS, events: 1 }));
+}));
 
 test('questions from superseded assignments remain in history but not the current decision list', () => fixture(store => {
   const job = store.createJob(definition, 'worker-token');
@@ -103,20 +102,33 @@ test('command identities reconcile duplicate launches and reject changed request
   assert.throws(() => store.remembered('command-one', 'fingerprint'), /did not complete/);
 }));
 
-test('status remains transportable at the supported job and decision limits', () => fixture(store => {
+test('status remains transportable at the decision limit and jobs are not capped', () => fixture(store => {
   let first;
-  for (let index = 0; index < LIMITS.jobs; index += 1) {
+  for (let index = 0; index < LIMITS.decisions; index += 1) {
     const job = store.createJob({ ...definition, task: 'x'.repeat(LIMITS.task - 10) + index,
       scope: Array(16).fill('s'.repeat(1000)), acceptance: Array(16).fill('a'.repeat(1000)) }, 'token-' + index);
     if (!first) first = job;
-    if (index >= LIMITS.workers) store.updateJob(job.id, { state: 'cancelled' });
   }
   for (let index = 0; index < LIMITS.decisions; index += 1) store.post(first.id, 1, { kind: 'needs_decision', summary: '\u0001'.repeat(LIMITS.summary) });
   const status = store.status();
-  assert.equal(status.jobs.length, LIMITS.jobs);
+  assert.equal(status.jobs.length, LIMITS.decisions);
   assert.equal(status.unresolved.length, LIMITS.decisions);
   assert.ok(Buffer.byteLength(JSON.stringify(status)) < LIMITS.response_bytes, 'Status must fit the client response limit without losing durable history');
   assert.equal(store.job(first.id).definition.scope.length, 16);
+}));
+
+test('terminal jobs hide unresolved decisions and pending decisions can be dismissed', () => fixture(store => {
+  const job = store.createJob(definition, 'worker-token');
+  const question = store.post(job.id, 1, { kind: 'needs_decision', summary: 'Choose an option' });
+  store.post(job.id, 1, { kind: 'progress', summary: 'Still pending' });
+  store.updateJob(job.id, { state: 'idle' });
+  assert.equal(store.hasUnresolvedDecision(job.id, 1), true);
+  assert.equal(store.status().unresolved.length, 1);
+  store.dismissUnansweredDecisions(job.id);
+  assert.equal(store.pending(), 1, 'Other pending events remain; the dismissed decision is handled');
+  store.updateJob(job.id, { state: 'cancelled' });
+  assert.equal(store.status().unresolved.length, 0);
+  assert.equal(store.event(question.id).summary, 'Choose an option');
 }));
 
 test('replaying answered reports fits a bounded batch without discarding full answers', () => fixture(store => {

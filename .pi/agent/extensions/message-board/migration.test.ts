@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardStore } from './store.ts';
-import { digest, LIMITS } from './protocol.ts';
+import { digest } from './protocol.ts';
 import { legacyBoard, LEGACY_JOBS_SCHEMA, LEGACY_TOKENS } from './migration-fixture.ts';
 
 const definition = { cwd: tmpdir(), task: 'Historical assignment', scope: ['fixture.txt'], acceptance: ['Preserve history'] };
@@ -93,22 +93,20 @@ test('a failed legacy backfill rolls back all DDL/copies and returns a safe acti
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('unsupported future versions and oversized legacy boards are rejected without dropping history', () => {
-  for (const scenario of ['future', 'capacity']) {
-    const directory = mkdtempSync(join(tmpdir(), 'pi-schema-reject-'));
+test('unsupported future versions are rejected without dropping history', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pi-schema-reject-'));
+  try {
+    legacyBoard(directory, definition);
+    const original = new DatabaseSync(join(directory, 'board.sqlite'));
+    let before;
     try {
-      legacyBoard(directory, definition);
-      const original = new DatabaseSync(join(directory, 'board.sqlite'));
-      let before;
-      try {
-        if (scenario === 'future') original.exec('PRAGMA user_version=999');
-        before = snapshot(original);
-      } finally { original.close(); }
-      assert.throws(() => new BoardStore(directory, scenario === 'capacity' ? { ...LIMITS, jobs: 1 } : LIMITS), /schema|migration/i);
-      const retained = new DatabaseSync(join(directory, 'board.sqlite'));
-      try { assert.deepEqual(snapshot(retained), before); } finally { retained.close(); }
-    } finally { rmSync(directory, { recursive: true, force: true }); }
-  }
+      original.exec('PRAGMA user_version=999');
+      before = snapshot(original);
+    } finally { original.close(); }
+    assert.throws(() => new BoardStore(directory), /schema|migration/i);
+    const retained = new DatabaseSync(join(directory, 'board.sqlite'));
+    try { assert.deepEqual(snapshot(retained), before); } finally { retained.close(); }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('named job insertion also supports a valid current schema with task_key physically last', () => {

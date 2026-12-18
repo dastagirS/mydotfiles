@@ -76,6 +76,7 @@ test('both roles register compact renderers; each action reflects acceptance rat
     ['delegate', { accepted: true, duplicate: true, jobId, revision: 1 }, /existing task/],
     ['instruct', { accepted: true, jobId, revision: 2 }, /accepted/],
     ['respond', { accepted: true, eventId: 'event' }, /accepted/],
+    ['read', { untrusted: true, event: { kind: 'needs_decision' } }, /needs_decision event loaded/],
     ['respond', { alreadyAnswered: 'event' }, /already answered/i],
     ['ack', { acknowledged: ['event-one', 'event-two'] }, /Acknowledged 2 reports/],
     ['cancel', { cancellationRequested: jobId }, /Cancellation requested/],

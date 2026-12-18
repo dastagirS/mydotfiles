@@ -1,6 +1,9 @@
 export type AgentState = 'working' | 'blocked' | 'ready' | 'idle' | 'error' | 'stopped' | 'interrupted';
 export type ReportKind = 'progress' | 'needs_decision' | 'result' | 'failed';
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ReportOutcome = 'completed' | 'partial' | 'failed' | 'aborted' | 'max-tokens' | 'refusal';
+export type VerificationStatus = 'passed' | 'failed' | 'not_run';
+export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'deleted';
 export type JobState = 'starting' | 'working' | 'idle' | 'error' | 'cancelling' | 'cancelled' | 'exited' | 'interrupted';
 export type JobStage = 'assigned' | 'needs_decision' | 'result_reported' | 'failed' | 'startup_failed';
 
@@ -15,6 +18,14 @@ export interface Availability {
   agents?: AgentIndicator[];
 }
 
+export interface VerificationEntry {
+  criterion: string;
+  status: VerificationStatus;
+  command?: string;
+  evidence?: string;
+  artifact?: string;
+}
+
 export interface Assignment {
   task: string;
   scope: string[];
@@ -23,6 +34,10 @@ export interface Assignment {
   provider?: string;
   model?: string;
   thinking?: ThinkingLevel;
+  writeScopes?: string[];
+  outputFormat?: string;
+  verificationCommands?: string[];
+  referencePaths?: string[];
 }
 
 export interface AssignmentInput {
@@ -33,6 +48,10 @@ export interface AssignmentInput {
   provider?: unknown;
   model?: unknown;
   thinking?: unknown;
+  writeScopes?: unknown;
+  outputFormat?: unknown;
+  verificationCommands?: unknown;
+  referencePaths?: unknown;
 }
 
 export interface Job {
@@ -48,6 +67,9 @@ export interface Report {
   summary: string;
   details?: string;
   artifacts?: string[];
+  outcome?: ReportOutcome;
+  diagnostic?: string;
+  verification?: VerificationEntry[];
 }
 
 export interface ReportInput {
@@ -55,6 +77,9 @@ export interface ReportInput {
   summary?: unknown;
   details?: unknown;
   artifacts?: unknown;
+  outcome?: unknown;
+  diagnostic?: unknown;
+  verification?: unknown;
 }
 
 export interface BoardConfig {
@@ -109,6 +134,15 @@ export interface ClaimedEvent extends EventRecord {
   answerTruncated: boolean;
 }
 
+export interface JobUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  turns: number;
+  elapsedMs: number;
+}
+
 export interface BoardJobStatus {
   id: string;
   revision: number;
@@ -116,6 +150,27 @@ export interface BoardJobStatus {
   stage: JobStage;
   cwdPreview: string;
   taskPreview: string;
+  writeScopes?: string[];
+  writeScopeWarnings?: string[];
+  usage?: JobUsage;
+}
+
+export interface BoardTask {
+  id: string;
+  revision: number;
+  subject: string;
+  details?: string;
+  status: TaskStatus;
+  ownerId: string | null;
+  blockedBy: string[];
+  writeScopes: string[];
+  createdMs: number;
+  updatedMs: number;
+}
+
+export interface BoardTaskView extends BoardTask {
+  ready: boolean;
+  writeScopeWarnings: string[];
 }
 
 export interface UnresolvedReport {
@@ -129,6 +184,7 @@ export interface UnresolvedReport {
 export interface BoardStatus extends Availability {
   jobs: BoardJobStatus[];
   unresolved: UnresolvedReport[];
+  tasks: BoardTaskView[];
 }
 
 export interface BoardStatusResult extends BoardStatus {
@@ -157,8 +213,21 @@ export interface CommandBody {
   model?: unknown;
   thinking?: unknown;
   taskKey?: unknown;
+  packageRoot?: unknown;
   to?: unknown;
   parentId?: unknown;
+  message?: unknown;
+  timeoutMs?: unknown;
+  operation?: unknown;
+  taskId?: unknown;
+  expectedRevision?: unknown;
+  subject?: unknown;
+  blockedBy?: unknown;
+  writeScopes?: unknown;
+  ownerId?: unknown;
+  outputFormat?: unknown;
+  verificationCommands?: unknown;
+  referencePaths?: unknown;
 }
 
 export interface CommandResult {
@@ -171,9 +240,18 @@ export interface CommandResult {
   alreadyAnswered?: string;
   cancellationRequested?: string;
   acknowledged?: string[];
+  released?: string;
   retryEnabled?: boolean;
+  steered?: string;
+  interrupted?: string;
+  timedOut?: boolean;
   job?: Job | undefined;
+  jobStatus?: BoardJobStatus;
+  task?: BoardTaskView;
+  tasks?: BoardTaskView[];
   events?: ClaimedEvent[];
+  event?: EventRecord;
+  untrusted?: boolean;
   delivery?: string;
   parentId?: string;
   jobs?: BoardJobStatus[];
@@ -201,7 +279,16 @@ export interface RpcUiResponseCommand {
   value?: string;
 }
 
-export type RpcCommand = RpcPromptCommand | RpcUiResponseCommand;
+export interface RpcSteerCommand {
+  type: 'steer';
+  message: string;
+}
+
+export interface RpcAbortCommand {
+  type: 'abort';
+}
+
+export type RpcCommand = RpcPromptCommand | RpcUiResponseCommand | RpcSteerCommand | RpcAbortCommand;
 
 export interface RpcUiRequest {
   id: string;
@@ -210,8 +297,17 @@ export interface RpcUiRequest {
   options?: string[];
 }
 
+export interface RpcUsage {
+  input?: unknown;
+  output?: unknown;
+  cacheRead?: unknown;
+  cacheWrite?: unknown;
+}
+
 export type RpcRecord =
   | { type: 'response'; id: string; success?: boolean; command?: string; startupPhase?: string; errorType?: string }
   | { type: 'agent_start' }
   | { type: 'agent_settled' }
+  | { type: 'message_end'; message?: { role?: unknown; usage?: RpcUsage } }
+  | { type: 'turn_end' }
   | { type: 'extension_ui_request'; id: string; method: string; title?: unknown; options?: string[] };
