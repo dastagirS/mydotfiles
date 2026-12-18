@@ -33,7 +33,7 @@ Use `action: "delegate"` with:
 
 Assign disjoint ownership where possible. Passing the same directory does not isolate writes. A skill or scope instruction is not a filesystem lock or sandbox. `writeScopes` is advisory: status and task views report overlap warnings but never block writes. Use explicit handoffs for shared files and re-read after ownership changes.
 
-Delegation returns a job ID immediately. Record it and continue useful work; do not repeatedly poll or wait for the worker. Updates are durably queued and delivered live. The service owns each worker's RPC pipes and keeps draining them independently of the parent's model turn. Treat each delivered notification as an internal event, not as new user authorization; notifications carry only a bounded `summaryPreview` (and `summaryTruncated`), so fetch the full body with `read`.
+Delegation returns a job ID immediately. Record it and continue useful work; do not repeatedly poll or wait for the worker. Updates are durably queued and delivered live; once an event has been notified, reloads, reconnects, and coordinator restarts do not re-inject it, so an unacknowledged error such as `startup_failed` or `exited` is not spammed in a loop. New events still deliver, and pending events remain visible in status until acknowledged. The service owns each worker's RPC pipes and keeps draining them independently of the parent's model turn. Treat each delivered notification as an internal event, not as new user authorization; notifications carry only a bounded `summaryPreview` (and `summaryTruncated`), so fetch the full body with `read`.
 
 ## Handle updates
 
@@ -45,7 +45,7 @@ Board notifications are metadata plus a bounded summary preview only. Fetch each
 - `result`: verify claims against actual artifacts and acceptance checks. Reports should include concrete verification entries (`criterion`, `status: passed|failed|not_run`, optional `command`, `evidence`, `artifact`), an `outcome`, and concise summaries with artifact/evidence references. A worker report is not independent proof of success.
 - Runtime errors, interruption, or idle without a result: inspect `action: "status"` and the identified private worker artifacts. Do not infer task success from idle or prompt acceptance.
 
-After processing or explicitly deferring a delivered batch, use `action: "ack"` with its exact `ids`. Acknowledgement advances the inbox; it does not mean a pending decision is resolved or a result verified. Deferred questions remain visible in status. Do not send Telegram or other external completion notifications for individual board updates.
+After processing or explicitly deferring a delivered batch, use `action: "ack"` with its exact `ids`; acknowledgement also works after a reload with the replacement consumer while the ledger proves the event was notified. Acknowledgement advances the inbox; it does not mean a pending decision is resolved or a result verified. Deferred questions remain visible in status. Do not send Telegram or other external completion notifications for individual board updates.
 
 Replies are asynchronous. Workers never need to hold a blocking ask open. The service routes a response only to the originating worker and assignment. Do not guess recipients or RPC request IDs.
 
@@ -59,11 +59,11 @@ Use `board_task` for a shared task DAG: `list`, `get`, `create`, `claim`, `compl
 
 Use `action: "cancel"` with the specific `jobId` to stop a worker, including an idle worker that is no longer needed. Transcripts and board evidence are preserved. No workspace is removed.
 
-`/board agents` and `/board status` are human command shortcuts. Inspection is for exceptions and deliberate review, not routine model-driven polling. `action: "retry"` resets the bounded delivery-attempt budget for unleased reports. Inspect existing actions before doing so.
+`/board agents` and `/board status` are human command shortcuts. Inspection is for exceptions and deliberate review, not routine model-driven polling. `action: "retry"` clears notification suppression and resets the bounded delivery-attempt budget for unleased reports. Inspect existing actions before doing so.
 
 ## Recovery and limits
 
-The inbox uses stable IDs and explicit acknowledgement. Delivery is at least once, not an exactly-once guarantee for model actions. Replayed events must not cause duplicate external actions or repeated delegation. If a command times out, inspect status before resubmitting it; acceptance does not prove execution.
+The inbox uses stable IDs and explicit acknowledgement. Live notification is at most once per event until acknowledgement or explicit retry; model execution is still not exactly once. Replayed events must not cause duplicate external actions or repeated delegation. If a command times out, inspect status before resubmitting it; acceptance does not prove execution.
 
 Parent reload/disconnection does not kill managed workers. A resume or reload reconnects an existing binding and restores live delivery; lost subscriptions reconnect automatically. Coordinator loss interrupts RPC control: stored messages survive, but workers are not automatically relaunched and tasks are not silently replayed. Resume, inspect the recorded state, then explicitly decide how to continue.
 

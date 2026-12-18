@@ -95,9 +95,10 @@ function rpcRecord(worker: WorkerState, record: RpcRecord): void {
       if (record.command === 'startup') {
         const phase = STARTUP_PHASES.includes(record.startupPhase as typeof STARTUP_PHASES[number]) ? record.startupPhase : 'unknown';
         const errorType = STARTUP_ERROR_TYPES.includes(record.errorType as typeof STARTUP_ERROR_TYPES[number]) ? record.errorType : 'UnknownError';
+        const errorCode = typeof record.errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(record.errorCode) ? record.errorCode : undefined;
         store.updateJob(worker.id, { state: 'error', stage: 'startup_failed' });
         runtimeEvent(worker.id, 'startup_failed', `Worker initialization failed during ${phase} (${errorType}); inspect private diagnostics. No automatic retry.`,
-          { phase, errorType, stderrPath: join(boardPath, 'workers', worker.id, 'stderr.log') });
+          { phase, errorType, ...(errorCode ? { errorCode } : {}), stderrPath: join(boardPath, 'workers', worker.id, 'stderr.log') });
       } else {
         store.updateJob(worker.id, { state: 'error' });
         runtimeEvent(worker.id, 'rpc_error', 'Worker RPC command was rejected. Inspect the worker session; no automatic retry.');
@@ -211,10 +212,11 @@ function launch(job: Job, token: string, packageRoot: string): void {
       workers.delete(job.id);
       try {
         store.finishUsage(job.id);
+        const previous = store.job(job.id);
         const state = worker.cancelled ? 'cancelled' : 'exited';
         store.updateJob(job.id, { state });
         if (state !== 'cancelled') store.dismissUnansweredDecisions(job.id);
-        if (!closing) runtimeEvent(job.id, state, `Worker process ${state}; exit=${code}, signal=${signal ?? 'none'}.`, { stderrPath: join(path, 'stderr.log') });
+        if (!closing && previous?.stage !== 'startup_failed') runtimeEvent(job.id, state, `Worker process ${state}; exit=${code}, signal=${signal ?? 'none'}.`, { stderrPath: join(path, 'stderr.log') });
       } catch { stop(1); }
     });
     child.stdin.on('error', () => {});
@@ -386,7 +388,8 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
   if (body.action === 'claim') {
     const consumerId = identifier(body.consumer);
     if (!consumer || consumer.id !== consumerId) throw new Error('Attach a parent consumer before claiming');
-    return { events: store.claim(consumerId) };
+    if (body.notify !== undefined && typeof body.notify !== 'boolean') throw new Error('Invalid claim notification flag');
+    return { events: store.claim(consumerId, body.notify === true) };
   }
   if (body.action === 'ack') {
     const consumerId = identifier(body.consumer);
@@ -399,8 +402,8 @@ async function command(actor: string, body: CommandBody): Promise<CommandResult>
   if (body.action === 'release') {
     const consumerId = identifier(body.consumer);
     if (!consumer || consumer.id !== consumerId) throw new Error('Parent consumer is not active');
-    store.release(consumerId);
-    notify();
+    if (body.ids !== undefined) store.releaseFailed(consumerId, stringList(body.ids));
+    else store.release(consumerId);
     return { released: consumerId };
   }
   if (body.action === 'read') {

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { LIMITS, digest, writeScopeOverlap, type Limits } from './protocol.ts';
 import type { AgentState, Assignment, Availability, BoardJobStatus, BoardStatus, BoardTask, BoardTaskView, ClaimedEvent, CommandResult, EventRecord, Job, JobStage, JobState, JobUsage, Report, TaskStatus } from './types.ts';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const SCHEMA_BUSY_MS = 3000;
 const SCHEMA_ATTEMPTS_MAX = 3;
 const SCHEMA_RETRY_MS = 25;
@@ -177,6 +177,7 @@ export class BoardStore {
           job_id TEXT PRIMARY KEY, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
           cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
           turns INTEGER NOT NULL DEFAULT 0, started_ms INTEGER NOT NULL DEFAULT 0, elapsed_ms INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS notifications (event_id TEXT PRIMARY KEY, notified_ms INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS event_rate ON events(job_id,created_ms);
         PRAGMA user_version=${SCHEMA_VERSION}; COMMIT;`);
       transaction = false;
@@ -246,14 +247,16 @@ export class BoardStore {
   pending(): number {
     return (this.database.prepare('SELECT count(*) AS count FROM events WHERE handled=0').get() as { count: number }).count;
   }
-  claim(consumer: string): ClaimedEvent[] {
+  claim(consumer: string, notify = false): ClaimedEvent[] {
     this.database.exec('BEGIN IMMEDIATE');
     try {
-      if (this.database.prepare('SELECT 1 FROM events WHERE handled=0 AND consumer=? LIMIT 1').get(consumer)) {
+      if (this.database.prepare(`SELECT 1 FROM events WHERE handled=0 AND consumer=?
+        AND NOT EXISTS (SELECT 1 FROM notifications WHERE event_id=events.id) LIMIT 1`).get(consumer)) {
         this.database.exec('COMMIT');
         return [];
       }
-      const rows = this.database.prepare('SELECT * FROM events WHERE handled=0 ORDER BY sequence LIMIT ?').all(this.limits.batch) as unknown as EventRow[];
+      const rows = this.database.prepare(`SELECT * FROM events WHERE handled=0
+        AND NOT EXISTS (SELECT 1 FROM notifications WHERE event_id=events.id) ORDER BY sequence LIMIT ?`).all(this.limits.batch) as unknown as EventRow[];
       if (!rows.length || rows[0].consumer || rows[0].attempts >= this.limits.attempts) {
         this.database.exec('COMMIT');
         return [];
@@ -262,6 +265,7 @@ export class BoardStore {
       for (const row of rows) {
         if (row.consumer || row.attempts >= this.limits.attempts) break;
         this.database.prepare('UPDATE events SET consumer=?,attempts=attempts+1 WHERE id=?').run(consumer, row.id);
+        if (notify) this.database.prepare('INSERT OR IGNORE INTO notifications(event_id,notified_ms) VALUES(?,?)').run(row.id, Date.now());
         claimed.push({ ...row, payload: JSON.parse(row.payload) as unknown, attempts: row.attempts + 1,
           answer: row.answer === null ? null : row.answer.slice(0, this.limits.status_text),
           answerTruncated: row.answer !== null && row.answer.length > this.limits.status_text });
@@ -275,11 +279,17 @@ export class BoardStore {
   }
   acknowledge(consumer: string, ids: string[]): void {
     if (!Array.isArray(ids) || !ids.length || ids.length > this.limits.batch) throw new Error('Acknowledge a bounded delivered batch');
-    const rows = ids.map(id => this.database.prepare('SELECT * FROM events WHERE id=?').get(id) as EventRow | undefined);
-    if (rows.some(row => !row || (!row.handled && row.consumer !== consumer))) throw new Error('Cannot acknowledge another consumer delivery');
+    const rows = ids.map(id => ({
+      row: this.database.prepare('SELECT * FROM events WHERE id=?').get(id) as EventRow | undefined,
+      notified: !!this.database.prepare('SELECT 1 FROM notifications WHERE event_id=?').get(id),
+    }));
+    if (rows.some(({ row, notified }) => !row || (!row.handled && row.consumer !== consumer && !notified))) throw new Error('Cannot acknowledge another consumer delivery');
     this.database.exec('BEGIN IMMEDIATE');
     try {
-      for (const id of ids) this.database.prepare('UPDATE events SET handled=1,consumer=NULL WHERE id=?').run(id);
+      for (const id of ids) {
+        this.database.prepare('UPDATE events SET handled=1,consumer=NULL WHERE id=?').run(id);
+        this.database.prepare('DELETE FROM notifications WHERE event_id=?').run(id);
+      }
       this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
@@ -288,6 +298,22 @@ export class BoardStore {
   }
   release(consumer: string): void {
     this.database.prepare('UPDATE events SET consumer=NULL WHERE consumer=? AND handled=0').run(consumer);
+  }
+  releaseFailed(consumer: string, ids: string[]): void {
+    if (!Array.isArray(ids) || !ids.length || ids.length > this.limits.batch) throw new Error('Release a bounded delivered batch');
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      for (const id of ids) {
+        const released = this.database.prepare('SELECT 1 FROM events WHERE id=? AND consumer=? AND handled=0').get(id, consumer);
+        if (!released) continue;
+        this.database.prepare('UPDATE events SET consumer=NULL WHERE id=? AND consumer=? AND handled=0').run(id, consumer);
+        this.database.prepare('DELETE FROM notifications WHERE event_id=?').run(id);
+      }
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
   }
   recover(): Job[] {
     this.database.prepare('UPDATE events SET consumer=NULL WHERE handled=0').run();
@@ -305,7 +331,16 @@ export class BoardStore {
     return !!this.database.prepare("SELECT 1 FROM events WHERE job_id=? AND revision=? AND kind='needs_decision' AND answer IS NULL LIMIT 1").get(jobId, revision);
   }
   dismissUnansweredDecisions(jobId: string): void {
-    this.database.prepare("UPDATE events SET handled=1, consumer=NULL WHERE job_id=? AND kind='needs_decision' AND answer IS NULL AND handled=0").run(jobId);
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      this.database.prepare(`DELETE FROM notifications WHERE event_id IN (
+        SELECT id FROM events WHERE job_id=? AND kind='needs_decision' AND answer IS NULL AND handled=0)`).run(jobId);
+      this.database.prepare("UPDATE events SET handled=1, consumer=NULL WHERE job_id=? AND kind='needs_decision' AND answer IS NULL AND handled=0").run(jobId);
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
   }
   availability(): Availability {
     const rows = this.database.prepare(`SELECT jobs.state,jobs.stage,count(events.id) AS pending
@@ -326,7 +361,8 @@ export class BoardStore {
       else if (['starting', 'working', 'cancelling'].includes(row.state)) state = 'working';
       agents.push({ ordinal: index + 1, state });
     }
-    const head = this.database.prepare('SELECT attempts,consumer FROM events WHERE handled=0 ORDER BY sequence LIMIT 1').get() as { attempts: number; consumer: string | null } | undefined;
+    const head = this.database.prepare(`SELECT attempts,consumer FROM events WHERE handled=0
+      AND NOT EXISTS (SELECT 1 FROM notifications WHERE event_id=events.id) ORDER BY sequence LIMIT 1`).get() as { attempts: number; consumer: string | null } | undefined;
     return { pending: this.pending(), stalled: !!head && head.attempts >= this.limits.attempts && !head.consumer, agents };
   }
   taskFromRow(row: TaskRow): BoardTask {
@@ -494,7 +530,15 @@ export class BoardStore {
     return { jobs, unresolved, tasks: this.taskViews(), ...this.availability() };
   }
   retry(): void {
-    this.database.prepare('UPDATE events SET attempts=0 WHERE handled=0 AND consumer IS NULL').run();
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      this.database.prepare('DELETE FROM notifications WHERE event_id IN (SELECT id FROM events WHERE handled=0 AND consumer IS NULL)').run();
+      this.database.prepare('UPDATE events SET attempts=0 WHERE handled=0 AND consumer IS NULL').run();
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
   }
   remembered(id: string, fingerprint: string): CommandResult | undefined {
     const row = this.database.prepare('SELECT * FROM commands WHERE id=?').get(id) as CommandRow | undefined;

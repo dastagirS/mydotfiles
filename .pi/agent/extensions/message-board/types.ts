@@ -216,6 +216,7 @@ export interface CommandBody {
   packageRoot?: unknown;
   to?: unknown;
   parentId?: unknown;
+  notify?: unknown;
   message?: unknown;
   timeoutMs?: unknown;
   operation?: unknown;
@@ -305,7 +306,7 @@ export interface RpcUsage {
 }
 
 export type RpcRecord =
-  | { type: 'response'; id: string; success?: boolean; command?: string; startupPhase?: string; errorType?: string }
+  | { type: 'response'; id: string; success?: boolean; command?: string; startupPhase?: string; errorType?: string; errorCode?: string }
   | { type: 'agent_start' }
   | { type: 'agent_settled' }
   | { type: 'message_end'; message?: { role?: unknown; usage?: RpcUsage } }

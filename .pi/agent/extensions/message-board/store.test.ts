@@ -184,3 +184,33 @@ test('agent indicators preserve ordinal identity, follow real lifecycle/report s
   store.updateJob(first.id, { state: 'error', stage: 'startup_failed' });
   assert.deepEqual(store.availability().agents, [{ ordinal: 1, state: 'error' }]);
 }));
+
+test('notified events are not redelivered after release or reload but remain pending until acknowledged', () => fixture(store => {
+  const job = store.createJob(definition, 'worker-token');
+  const first = store.post(job.id, 1, { kind: 'progress', summary: 'Notify once' });
+  const claimed = store.claim('first-parent', true);
+  assert.equal(claimed[0].id, first.id);
+  store.release('first-parent');
+  assert.deepEqual(store.claim('second-parent'), []);
+  assert.equal(store.pending(), 1);
+  assert.equal(store.status().stalled, false);
+  const second = store.post(job.id, 1, { kind: 'progress', summary: 'New event still delivers' });
+  const next = store.claim('second-parent', true);
+  assert.deepEqual(next.map(event => event.id), [second.id]);
+  store.acknowledge('second-parent', [first.id, second.id]);
+  assert.equal(store.pending(), 0);
+}));
+
+test('explicit retry or failed delivery clears notification suppression for pending reports', () => fixture(store => {
+  const job = store.createJob(definition, 'worker-token');
+  const event = store.post(job.id, 1, { kind: 'progress', summary: 'Retryable' });
+  const first = store.claim('parent', true);
+  assert.equal(first[0].id, event.id);
+  store.releaseFailed('parent', [event.id]);
+  const retried = store.claim('parent', true);
+  assert.equal(retried[0].id, event.id);
+  store.release('parent');
+  assert.deepEqual(store.claim('parent', true), []);
+  store.retry();
+  assert.equal(store.claim('parent', true)[0].id, event.id);
+}));

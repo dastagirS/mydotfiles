@@ -22,7 +22,8 @@ test('unexpected SDK import failures retain phase/type without exposing raw priv
       assert.equal(response.success, false);
       assert.equal(response.startupPhase, 'sdk_loading');
       assert.equal(response.errorType, 'Error');
-      assert.match(error.stderr, /phase=sdk_loading; type=Error/);
+      assert.equal(response.errorCode, 'ERR_MODULE_NOT_FOUND');
+      assert.match(error.stderr, /phase=sdk_loading; type=Error; code=ERR_MODULE_NOT_FOUND/);
       assert.ok(!error.stderr.includes('PRIVATE_SDK_PATH_SENTINEL'));
       assert.ok(!error.stdout.includes('PRIVATE_SDK_PATH_SENTINEL'));
       return true;

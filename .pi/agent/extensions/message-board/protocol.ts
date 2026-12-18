@@ -33,7 +33,6 @@ export const LIMITS = Object.freeze({
   heartbeat_ms: 30000,
   request_ms: 15000,
   detached_idle_ms: 5 * 60 * 1000,
-  delivery_ack_ms: 5 * 60 * 1000,
   preview: 240,
   verification_items: 20,
   verification_text: 4000,

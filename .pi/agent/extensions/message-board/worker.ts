@@ -169,10 +169,11 @@ try {
     'Configured worker model could not be selected',
     'Installed Pi SDK lacks model scope resolution',
   ]);
-  const failure = error as Error;
+  const failure = error as Error & { code?: unknown };
   const reason = safeReasons.has(failure.message) ? failure.message : 'Worker initialization failed; verify installed Pi compatibility and project configuration.';
   const errorType = STARTUP_ERROR_TYPES.includes(failure.name as typeof STARTUP_ERROR_TYPES[number]) ? failure.name : 'UnknownError';
-  process.stderr.write(`Worker initialization failed [phase=${startupPhase}; type=${errorType}]: ${reason}\n`);
-  output(JSON.stringify({ type: 'response', command: 'startup', success: false, error: reason, startupPhase, errorType }) + '\n');
+  const errorCode = typeof failure.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(failure.code) ? failure.code : undefined;
+  process.stderr.write(`Worker initialization failed [phase=${startupPhase}; type=${errorType}${errorCode ? '; code=' + errorCode : ''}]: ${reason}\n`);
+  output(JSON.stringify({ type: 'response', command: 'startup', success: false, error: reason, startupPhase, errorType, ...(errorCode ? { errorCode } : {}) }) + '\n');
   process.exitCode = 1;
 }
