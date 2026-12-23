@@ -12,6 +12,7 @@
 !/.ai/build.py
 !/.ai/test_build.py
 !/.ai/test_setup.py
+!/.ai/install-search-tools.sh
 !/.ai/shared/
 !/.ai/pi/
 !/.ai/opencode/

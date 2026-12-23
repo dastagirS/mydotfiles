@@ -56,3 +56,13 @@ python3 ~/.ai/build.py --check
 ```
 
 Builder tests use disposable homes and cover composition, read-only checks, shared edits, invalid inputs, target symlinks, idempotence, atomic-write cleanup, write-failure rollback, safe relative link creation, stale-link pruning, link rollback, an alternate-home CLI run and moving the entire home directory. Setup tests inspect the installed links, generated output, Pi-only exclusions and the disabled design source. Migration evidence, original hashes/modes and detailed diffs are retained with the initial backup. These checks are not model/provider or universal-client compatibility certification.
+
+## Search tools
+
+Install pinned `bgrep` and `bfd` for the current platform (Linux x86_64/arm64, macOS arm64):
+
+```sh
+sh ~/.ai/install-search-tools.sh
+```
+
+The installer calls Blood's official install scripts for pinned `bgrep 0.1.7` and `bfd 0.1.2`, which select the platform build and verify SHA-256 checksums. It installs into `~/.local/bin`, creates `rg` as a `bgrep` symlink, and installs an `fd` wrapper that maps `--no-require-git` to `bfd`. Pi and shells use `rg` and `fd` from `~/.local/bin`.

@@ -38,7 +38,7 @@ Personal Pi coding agent configuration. Shared coding and communication rules ar
 | Use a prompt template | `/template-name` (e.g., `/code-reviewer`) |
 | Save assistant response | `/save-md <name>` |
 | Web search / fetch | `websearch` / `webfetch` (native LLM tools) |
-| Fuzzy file search | `fffind` / `ffgrep` (FFF-powered) |
+| Find files / search contents | `find` (bfd) / `grep` (bgrep) |
 | Check cloak status | `/cloak-status` |
 | Toggle session features | `/god` (Telegram completion notifications) |
 | Delegate approved tasks | `/skill:subagent`; `agent/extensions/message-board/README.md` |
